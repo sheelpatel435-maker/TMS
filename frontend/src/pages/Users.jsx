@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { endpoints } from "../api";
+import { useAuth } from "../auth";
 
 const empty = { name: "", mobile: "", email: "", password: "" };
 
 export default function Users() {
+  const { user, isSuperAdmin, needsCompanyContext } = useAuth();
   const [rows, setRows] = useState([]);
   const [modules, setModules] = useState([]);
   const [form, setForm] = useState(empty);
@@ -22,8 +24,13 @@ export default function Users() {
   };
 
   useEffect(() => {
+    if (needsCompanyContext) {
+      setError("Select a company first (Companies → Use company).");
+      setRows([]);
+      return;
+    }
     load().catch((e) => setError(e.message));
-  }, []);
+  }, [needsCompanyContext, user?.company_id]);
 
   const onCreate = async (e) => {
     e.preventDefault();
@@ -83,7 +90,17 @@ export default function Users() {
         <div>
           <h1 style={{ margin: 0 }}>Users</h1>
           <p className="muted">
-            Company Admin creates COMPANY_USER and assigns module/action checklist (no Roles UI).
+            Only users of the active company. Create COMPANY_USER and assign module
+            access here (no Roles UI).
+            {user?.company_id ? (
+              <>
+                {" "}
+                <span className="badge">Company #{user.company_id}</span>
+              </>
+            ) : null}
+            {isSuperAdmin ? (
+              <> Switch company from Companies if you need another tenant.</>
+            ) : null}
           </p>
         </div>
       </div>
@@ -107,7 +124,13 @@ export default function Users() {
       </form>
 
       <div className="card">
-        <h3>Company users</h3>
+        <h3>
+          Company users
+          {user?.company_id ? ` · #${user.company_id}` : ""}
+        </h3>
+        {!rows.length && !error ? (
+          <p className="muted">No users in this company yet.</p>
+        ) : null}
         <table className="table">
           <thead>
             <tr>

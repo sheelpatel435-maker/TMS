@@ -269,9 +269,13 @@ const spec = {
             })
         },
         "/api/users": {
-            get: secured("Access", "List company users. Admin only.", {
-                parameters: listParams
-            }),
+            get: secured(
+                "Access",
+                "List users for the session company only (Super Admin must select company context first). Admin only.",
+                {
+                    parameters: listParams
+                }
+            ),
             post: secured(
                 "Access",
                 "Create a COMPANY_USER in the authenticated company.",
@@ -741,7 +745,7 @@ spec.paths["/api/vehicle-assignments/{id}/close"] = {
 
 spec.paths["/api/trips"] = crud(
     "Trips",
-    "trip (supports bilty_id or bilty_ids[] for part-load)",
+    "trip (supports bilty_id or bilty_ids[] for part-load). status is ignored on create — server sets DRAFT or BILTY_LINKED",
     {
         vehicle_id: 1,
         driver_id: 1,
@@ -757,10 +761,13 @@ spec.paths["/api/trips/{id}"] = itemOps("Trips", "trip", {
     destination: "Mumbai"
 });
 spec.paths["/api/trips/{id}/status"] = {
-    patch: secured("Trips", "Change trip status. Invalid jumps return 400.", {
+    patch: secured("Trips", "Advance trip status. Invalid jumps return 400.", {
         parameters: [idParam],
         requestBody: jsonBody({ status: "DISPATCHED" }, ["status"]),
-        description: "Order: CREATED, DISPATCHED, IN_TRANSIT, DELIVERED, COMPLETED. CANCELLED is allowed until the trip is completed."
+        description:
+            "Lifecycle: DRAFT → BILTY_LINKED → READY_FOR_DISPATCH → DISPATCHED → IN_TRANSIT → " +
+            "DELIVERED → FINAL_REPORT_SUBMITTED → VERIFIED → CLOSED. Only allowed next statuses; " +
+            "CANCELLED where permitted. Do not set status on POST /api/trips."
     })
 };
 spec.paths["/api/trips/{id}/route"] = {

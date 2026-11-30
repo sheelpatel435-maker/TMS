@@ -173,37 +173,10 @@
 
             </div>
 
-            <div class="form-group">
-
-                <label for="status">
-                    Status
-                </label>
-
-                <select id="status">
-
-                    <option value="PLANNED">
-                        Planned
-                    </option>
-
-                    <option value="ASSIGNED">
-                        Assigned
-                    </option>
-
-                    <option value="IN_TRANSIT">
-                        In Transit
-                    </option>
-
-                    <option value="COMPLETED">
-                        Completed
-                    </option>
-
-                    <option value="CANCELLED">
-                        Cancelled
-                    </option>
-
-                </select>
-
-            </div>
+            <p class="muted">
+                Status is set automatically on create (DRAFT, or BILTY_LINKED if bilty is linked).
+                Advance the trip later with the status API — do not pick status here.
+            </p>
 
             <button
                 type="button"

@@ -11,6 +11,7 @@ const {
     requireValidMobile,
     requireValidEmail
 } = require("../utils/userValidation");
+const { resolveCompanyId } = require("../utils/companyScope");
 
 const publicUser = (user) => ({
     id: user.id,
@@ -25,21 +26,8 @@ const publicUser = (user) => ({
     updated_at: user.updated_at
 });
 
-const resolveListCompanyId = (req) => {
-    if (isSuperAdmin(req.user)) {
-        if (req.query.company_id) {
-            return Number(req.query.company_id);
-        }
-
-        return null;
-    }
-
-    if (!req.user.company_id) {
-        throw new HttpError(400, "User is not assigned to a company");
-    }
-
-    return req.user.company_id;
-};
+/** Always session company — never cross-tenant list (incl. Super Admin). */
+const resolveListCompanyId = (req) => resolveCompanyId(req);
 
 const auditUser = (user) => ({
     id: user.id,
@@ -142,10 +130,7 @@ const createUser = async (req, res) => {
 
         assertStrongPassword(password);
 
-        const companyId = req.user.company_id;
-        if (!companyId) {
-            throw new HttpError(400, "User is not assigned to a company");
-        }
+        const companyId = resolveCompanyId(req);
 
         const company = await companyModel.getById(companyId);
 

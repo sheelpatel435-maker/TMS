@@ -132,9 +132,19 @@ const isAllowedStatus = (entity, status) => {
     );
 };
 
+const getNextStatuses = (entity, fromStatus) => {
+    const map = TRANSITIONS[entity];
+    if (!map) {
+        return [];
+    }
+    const current = normalizeStatus(entity, fromStatus);
+    return [...(map[current] || [])];
+};
+
 module.exports = {
     TRANSITIONS,
     normalizeStatus,
     assertTransition,
-    isAllowedStatus
+    isAllowedStatus,
+    getNextStatuses
 };

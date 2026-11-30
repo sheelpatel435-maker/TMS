@@ -139,7 +139,6 @@ const createTrip = async (req, res) => {
             client_id,
             source,
             destination,
-            status,
             stops
         } = req.body;
 
@@ -151,10 +150,7 @@ const createTrip = async (req, res) => {
             throw new HttpError(400, "Source and destination are required");
         }
 
-        if (status && !isAllowedStatus("trip", status)) {
-            throw new HttpError(400, "Invalid trip status");
-        }
-
+        // Initial status is server-set only — ignore body.status on create
         const biltyIds = resolveBiltyIds(req.body);
         const vehicle = await assertOwned("vehicles", vehicle_id, companyId, "Vehicle");
         await assertTripCrew(companyId, {
@@ -168,10 +164,11 @@ const createTrip = async (req, res) => {
         }
 
         const primaryBiltyId = tripBiltyModel.primaryBiltyId(biltyIds);
+        const initialStatus = primaryBiltyId ? "BILTY_LINKED" : "DRAFT";
         const id = await tripModel.createTrip(companyId, {
             ...req.body,
             bilty_id: primaryBiltyId,
-            status: status || (primaryBiltyId ? "BILTY_LINKED" : "DRAFT")
+            status: initialStatus
         });
 
         await tripBiltyModel.replaceForTrip(companyId, id, biltyIds);
@@ -182,6 +179,7 @@ const createTrip = async (req, res) => {
             success: true,
             message: "Trip created successfully",
             id,
+            status: initialStatus,
             bilty_ids: biltyIds
         });
     } catch (error) {

@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
 import { endpoints } from "../api";
 
-const TRIP_STATUSES = [
-  "DRAFT",
-  "BILTY_LINKED",
-  "READY_FOR_DISPATCH",
-  "DISPATCHED",
-  "IN_TRANSIT",
-  "DELIVERED",
-  "FINAL_REPORT_SUBMITTED",
-  "VERIFIED",
-  "CLOSED",
-  "CANCELLED"
-];
+/** Mirror backend statusTransitions.trip — only next steps in UI */
+const NEXT_TRIP_STATUSES = {
+  DRAFT: ["BILTY_LINKED", "READY_FOR_DISPATCH", "DISPATCHED", "CANCELLED"],
+  CREATED: ["BILTY_LINKED", "READY_FOR_DISPATCH", "DISPATCHED", "CANCELLED"],
+  BILTY_LINKED: ["READY_FOR_DISPATCH", "DISPATCHED", "CANCELLED"],
+  READY_FOR_DISPATCH: ["DISPATCHED", "CANCELLED"],
+  DISPATCHED: ["IN_TRANSIT", "CANCELLED"],
+  IN_TRANSIT: ["DELIVERED", "CANCELLED"],
+  DELIVERED: ["FINAL_REPORT_SUBMITTED", "COMPLETED", "CANCELLED"],
+  FINAL_REPORT_SUBMITTED: ["VERIFIED", "CANCELLED"],
+  VERIFIED: ["CLOSED", "COMPLETED"],
+  COMPLETED: ["CLOSED"],
+  CLOSED: [],
+  CANCELLED: []
+};
 
 const empty = {
   vehicle_id: "",
@@ -22,8 +25,7 @@ const empty = {
   client_id: "",
   source: "",
   destination: "",
-  start_date: "",
-  status: "DRAFT"
+  start_date: ""
 };
 
 export default function Trips() {
@@ -63,16 +65,20 @@ export default function Trips() {
     setMsg("");
     setError("");
     try {
-      await endpoints.createTrip({
-        ...form,
+      const payload = {
         vehicle_id: Number(form.vehicle_id),
         driver_id: Number(form.driver_id),
         helper_id: form.helper_id ? Number(form.helper_id) : null,
         bilty_id: form.bilty_id ? Number(form.bilty_id) : null,
-        client_id: form.client_id ? Number(form.client_id) : null
-      });
+        client_id: form.client_id ? Number(form.client_id) : null,
+        source: form.source,
+        destination: form.destination
+      };
+      if (form.start_date) payload.start_date = form.start_date;
+
+      const res = await endpoints.createTrip(payload);
       setForm(empty);
-      setMsg("Trip created");
+      setMsg(`Trip created · status ${res?.status || "DRAFT"} (auto)`);
       await load();
     } catch (err) {
       setError(err.message);
@@ -96,14 +102,17 @@ export default function Trips() {
         <div>
           <h1 style={{ margin: 0 }}>Trips</h1>
           <p className="muted">
-            DRAFT → BILTY_LINKED → READY_FOR_DISPATCH → DISPATCHED → IN_TRANSIT →
-            DELIVERED → FINAL_REPORT_SUBMITTED → VERIFIED → CLOSED
+            Create starts as DRAFT (or BILTY_LINKED if bilty linked). Advance
+            status only via next allowed steps — not on create.
           </p>
         </div>
       </div>
 
       <form className="card stack" onSubmit={onCreate}>
         <h3>Create trip</h3>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Status is set by the server. No status picker on create.
+        </p>
         <div className="grid-2">
           <label className="field">
             <span>Vehicle</span>
@@ -228,37 +237,44 @@ export default function Trips() {
               <th>ID</th>
               <th>Route</th>
               <th>Status</th>
-              <th>Advance status</th>
+              <th>Next step</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((t) => (
-              <tr key={t.id}>
-                <td>{t.id}</td>
-                <td>
-                  {t.source} → {t.destination}
-                </td>
-                <td>
-                  <span className="badge">{t.status}</span>
-                </td>
-                <td>
-                  <select
-                    defaultValue=""
-                    onChange={(e) => {
-                      if (e.target.value) setStatus(t.id, e.target.value);
-                      e.target.value = "";
-                    }}
-                  >
-                    <option value="">Change status…</option>
-                    {TRIP_STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-              </tr>
-            ))}
+            {rows.map((t) => {
+              const next = NEXT_TRIP_STATUSES[t.status] || [];
+              return (
+                <tr key={t.id}>
+                  <td>{t.id}</td>
+                  <td>
+                    {t.source} → {t.destination}
+                  </td>
+                  <td>
+                    <span className="badge">{t.status}</span>
+                  </td>
+                  <td>
+                    {next.length ? (
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          if (e.target.value) setStatus(t.id, e.target.value);
+                          e.target.value = "";
+                        }}
+                      >
+                        <option value="">Advance…</option>
+                        {next.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
