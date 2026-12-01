@@ -61,10 +61,19 @@ export default function Trips() {
     load().catch((e) => setError(e.message));
   }, []);
 
+  const monthFloor = (() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-01`;
+  })();
+
   const onCreate = async (e) => {
     e.preventDefault();
     setMsg("");
     setError("");
+    if (form.start_date && form.start_date < monthFloor) {
+      setError("Start date cannot be before the current month");
+      return;
+    }
     if (form.start_date && form.end_date && form.end_date < form.start_date) {
       setError("End date must be on or after start date");
       return;
@@ -228,6 +237,7 @@ export default function Trips() {
             <span>Start date</span>
             <input
               type="date"
+              min={monthFloor}
               value={form.start_date}
               onChange={(e) => setForm({ ...form, start_date: e.target.value })}
             />
@@ -236,14 +246,15 @@ export default function Trips() {
             <span>End date</span>
             <input
               type="date"
-              min={form.start_date || undefined}
+              min={form.start_date || monthFloor}
               value={form.end_date}
               onChange={(e) => setForm({ ...form, end_date: e.target.value })}
             />
           </label>
         </div>
         <p className="muted" style={{ margin: 0 }}>
-          Dates optional; if both set, end must be on/after start (YYYY-MM-DD).
+          Start date cannot be in a previous month. End date must be on/after
+          start.
         </p>
         <button className="btn btn-primary">Create trip</button>
       </form>

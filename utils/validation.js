@@ -2,7 +2,10 @@ const { HttpError } = require("./httpError");
 const {
     isoDate,
     assertDateOrder,
-    validateDocumentDates
+    validateDocumentDates,
+    assertNotBeforeCurrentMonth,
+    startOfCurrentMonth,
+    coerceToIsoDateString
 } = require("./vehicleValidation");
 
 const isMissing = (value) =>
@@ -117,5 +120,8 @@ module.exports = {
     firstPresent,
     isoDate,
     assertDateOrder,
-    validateDocumentDates
+    validateDocumentDates,
+    assertNotBeforeCurrentMonth,
+    startOfCurrentMonth,
+    coerceToIsoDateString
 };
