@@ -59,7 +59,8 @@ export default function Clients() {
         <div>
           <h1 style={{ margin: 0 }}>Clients</h1>
           <p className="muted">
-            Billing party master for invoices / bilty. Flow: Client → Invoice → Payment.
+            Billing party master for invoices / bilty. Flow: Client → Invoice →
+            Payment. Mobile 10–15 digits; email format; GSTIN 15 chars when set.
           </p>
         </div>
       </div>
@@ -68,19 +69,21 @@ export default function Clients() {
         <h3>Add client</h3>
         <div className="grid-2">
           {[
-            ["name", "Name", true],
-            ["mobile", "Mobile", false],
-            ["email", "Email", false],
-            ["billing_email", "Billing email", false],
-            ["gst_number", "GST number", false],
-            ["state_code", "State code", false],
-            ["payment_terms", "Payment terms", false],
-            ["address", "Address", false]
-          ].map(([key, label, required]) => (
+            ["name", "Name", true, "text"],
+            ["mobile", "Mobile", false, "tel"],
+            ["email", "Email", false, "email"],
+            ["billing_email", "Billing email", false, "email"],
+            ["gst_number", "GST number", false, "text"],
+            ["state_code", "State code", false, "text"],
+            ["payment_terms", "Payment terms", false, "text"],
+            ["address", "Address", false, "text"]
+          ].map(([key, label, required, type]) => (
             <label className="field" key={key}>
               <span>{label}</span>
               <input
+                type={type}
                 required={required}
+                maxLength={key === "gst_number" ? 15 : undefined}
                 value={form[key]}
                 onChange={(e) => setForm({ ...form, [key]: e.target.value })}
               />

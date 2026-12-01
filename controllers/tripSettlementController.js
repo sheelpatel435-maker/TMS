@@ -9,6 +9,13 @@ const { isAllowedStatus } = require("../utils/statusTransitions");
 const { writeAudit } = require("../utils/audit");
 const { withTransaction } = require("../utils/transaction");
 
+const SETTLEMENT_ALLOWED_TRIP = new Set([
+    "DELIVERED",
+    "FINAL_REPORT_SUBMITTED",
+    "VERIFIED",
+    "COMPLETED"
+]);
+
 const createSettlement = async (req, res) => {
     try {
         const { trip_id, settlement_type, remarks, settlement_no } = req.body;
@@ -18,7 +25,28 @@ const createSettlement = async (req, res) => {
             throw new HttpError(400, "trip_id is required");
         }
 
-        await assertOwned("trips", trip_id, companyId, "Trip");
+        const trip = await assertOwned("trips", trip_id, companyId, "Trip");
+
+        if (!SETTLEMENT_ALLOWED_TRIP.has(trip.status)) {
+            throw new HttpError(
+                400,
+                "Settlement allowed only after trip is DELIVERED (or later)"
+            );
+        }
+
+        const existing = await tripSettlementModel.getSettlementsByTrip(
+            companyId,
+            trip_id
+        );
+        const open = (existing || []).find((s) =>
+            ["PENDING", "CARRY_FORWARD"].includes(s.status)
+        );
+        if (open) {
+            throw new HttpError(
+                409,
+                `Trip already has an open settlement (#${open.id}, ${open.status})`
+            );
+        }
 
         const totals = await tripSettlementModel.computeTotals(companyId, trip_id);
 

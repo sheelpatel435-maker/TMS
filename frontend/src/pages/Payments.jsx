@@ -43,11 +43,19 @@ export default function Payments() {
     e.preventDefault();
     setMsg("");
     setError("");
+    const inv = invoices.find((i) => Number(i.id) === Number(form.invoice_id));
+    const amount = Number(form.amount);
+    if (inv && amount > Number(inv.balance_amount) + 0.009) {
+      setError(
+        `Amount cannot exceed invoice balance (${inv.balance_amount})`
+      );
+      return;
+    }
     try {
       const created = await endpoints.createPayment({
         invoice_id: Number(form.invoice_id),
         payment_date: form.payment_date,
-        amount: Number(form.amount),
+        amount,
         deduction_amount: form.deduction_amount
           ? Number(form.deduction_amount)
           : 0,

@@ -6,7 +6,8 @@ const {
     firstPresent,
     isValidAmount,
     roundMoney,
-    toNumber
+    toNumber,
+    isoDate
 } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { isAllowedStatus } = require("../utils/statusTransitions");
@@ -35,6 +36,7 @@ const createPayment = async (req, res) => {
         }
 
         const companyId = resolveCompanyId(req);
+        const normalizedPaymentDate = isoDate(payment_date, "payment_date", false);
         const invoice = await assertOwned(
             "invoices",
             invoice_id,
@@ -52,6 +54,15 @@ const createPayment = async (req, res) => {
             throw new HttpError(400, "Payment amount must be greater than 0");
         }
 
+        const grossRounded = roundMoney(gross);
+        const balance = roundMoney(invoice.balance_amount);
+        if (grossRounded > balance + 0.009) {
+            throw new HttpError(
+                400,
+                `Payment amount cannot exceed invoice balance (${balance})`
+            );
+        }
+
         const deduction = isValidAmount(deduction_amount)
             ? roundMoney(deduction_amount)
             : 0;
@@ -62,8 +73,8 @@ const createPayment = async (req, res) => {
         const paymentId = await invoicePaymentModel.createPayment({
             company_id: companyId,
             invoice_id,
-            payment_date,
-            gross_amount: roundMoney(gross),
+            payment_date: normalizedPaymentDate,
+            gross_amount: grossRounded,
             deduction_amount: deduction,
             net_received_amount: net < 0 ? 0 : net,
             payment_method,

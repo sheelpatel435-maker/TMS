@@ -38,11 +38,53 @@ const requireValidEmail = (value) => {
     return email || null;
 };
 
+/** Optional mobile — empty ok; if present must be valid. */
+const optionalValidMobile = (value) => {
+    if (value === undefined || value === null || String(value).trim() === "") {
+        return null;
+    }
+    return requireValidMobile(value);
+};
+
+/** Optional email — empty ok; if present must be valid. */
+const optionalValidEmail = (value) => {
+    if (value === undefined || value === null || String(value).trim() === "") {
+        return null;
+    }
+    return requireValidEmail(value);
+};
+
+const normalizeGst = (value) =>
+    String(value || "")
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, "");
+
+const validateGst = (value) =>
+    /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(normalizeGst(value));
+
+/** Optional GST — empty ok; if present must match Indian GSTIN pattern. */
+const optionalValidGst = (value) => {
+    if (value === undefined || value === null || String(value).trim() === "") {
+        return null;
+    }
+    const gst = normalizeGst(value);
+    if (!validateGst(gst)) {
+        throw new HttpError(400, "A valid 15-character GSTIN is required");
+    }
+    return gst;
+};
+
 module.exports = {
     normalizeMobile,
     validateMobile,
     requireValidMobile,
+    optionalValidMobile,
     normalizeEmail,
     validateEmail,
-    requireValidEmail
+    requireValidEmail,
+    optionalValidEmail,
+    normalizeGst,
+    validateGst,
+    optionalValidGst
 };

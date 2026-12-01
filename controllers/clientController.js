@@ -2,6 +2,11 @@ const clientModel = require("../models/clientModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
 const { firstPresent, isMissing } = require("../utils/validation");
+const {
+    optionalValidMobile,
+    optionalValidEmail,
+    optionalValidGst
+} = require("../utils/userValidation");
 const { resolveCompanyId } = require("../utils/companyScope");
 const { parseListFilters } = require("../utils/queryFilters");
 const { writeAudit } = require("../utils/audit");
@@ -52,8 +57,10 @@ const createClient = async (req, res) => {
             throw new HttpError(400, "Client name is required");
         }
 
-        const mobile = req.body.mobile || null;
-        const gstNumber = req.body.gst_number || null;
+        const mobile = optionalValidMobile(req.body.mobile);
+        const gstNumber = optionalValidGst(req.body.gst_number);
+        const email = optionalValidEmail(req.body.email);
+        const billingEmail = optionalValidEmail(req.body.billing_email);
 
         if (mobile) {
             const byMobile = await clientModel.findClientByMobile(companyId, mobile);
@@ -71,7 +78,11 @@ const createClient = async (req, res) => {
 
         const id = await clientModel.createClient(companyId, {
             ...req.body,
-            name
+            name,
+            mobile,
+            email,
+            billing_email: billingEmail,
+            gst_number: gstNumber
         });
         await writeAudit(req, "CLIENT_CREATED", "client", id);
 
@@ -101,11 +112,21 @@ const updateClient = async (req, res) => {
         }
 
         const mobile =
-            req.body.mobile !== undefined ? req.body.mobile || null : existing.mobile;
+            req.body.mobile !== undefined
+                ? optionalValidMobile(req.body.mobile)
+                : existing.mobile;
         const gstNumber =
             req.body.gst_number !== undefined
-                ? req.body.gst_number || null
+                ? optionalValidGst(req.body.gst_number)
                 : existing.gst_number;
+        const email =
+            req.body.email !== undefined
+                ? optionalValidEmail(req.body.email)
+                : existing.email;
+        const billingEmail =
+            req.body.billing_email !== undefined
+                ? optionalValidEmail(req.body.billing_email)
+                : existing.billing_email;
 
         if (mobile) {
             const byMobile = await clientModel.findClientByMobile(
@@ -132,11 +153,8 @@ const updateClient = async (req, res) => {
         const updated = await clientModel.updateClient(req.params.id, companyId, {
             name,
             mobile,
-            email: req.body.email !== undefined ? req.body.email : existing.email,
-            billing_email:
-                req.body.billing_email !== undefined
-                    ? req.body.billing_email
-                    : existing.billing_email,
+            email,
+            billing_email: billingEmail,
             address:
                 req.body.address !== undefined ? req.body.address : existing.address,
             gst_number: gstNumber,

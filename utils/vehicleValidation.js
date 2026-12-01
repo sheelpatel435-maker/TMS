@@ -130,6 +130,22 @@ const validateDocumentDates = (issueDate, expiryDate) => {
     return { issue_date: issue, expiry_date: expiry };
 };
 
+/** Both optional; if both present, end must be on/after start. Returns normalized pair. */
+const assertDateOrder = (
+    startValue,
+    endValue,
+    startName = "start_date",
+    endName = "end_date",
+    { startRequired = false, endRequired = false } = {}
+) => {
+    const start = isoDate(startValue, startName, !startRequired);
+    const end = isoDate(endValue, endName, !endRequired);
+    if (start && end && end < start) {
+        throw new HttpError(400, `${endName} must be on or after ${startName}`);
+    }
+    return { [startName]: start, [endName]: end, start, end };
+};
+
 module.exports = {
     VEHICLE_STATUSES,
     DOCUMENT_TYPES,
@@ -138,5 +154,6 @@ module.exports = {
     optionalBoolean,
     isoDate,
     documentType,
-    validateDocumentDates
+    validateDocumentDates,
+    assertDateOrder
 };

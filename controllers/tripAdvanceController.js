@@ -1,7 +1,7 @@
 const tripAdvanceModel = require("../models/tripAdvanceModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const { isMissing, requirePositiveAmount } = require("../utils/validation");
+const { isMissing, requirePositiveAmount, isoDate } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { isAllowedStatus } = require("../utils/statusTransitions");
 const { writeAudit } = require("../utils/audit");
@@ -22,14 +22,18 @@ const createAdvance = async (req, res) => {
 
         const companyId = resolveCompanyId(req);
         const parsedAmount = requirePositiveAmount(amount, "amount");
+        const normalizedPaymentDate = isoDate(payment_date, "payment_date");
 
-        await assertOwned("trips", trip_id, companyId, "Trip");
+        const trip = await assertOwned("trips", trip_id, companyId, "Trip");
+        if (["CANCELLED", "CLOSED"].includes(trip.status)) {
+            throw new HttpError(400, "Cannot add advance on a cancelled or closed trip");
+        }
 
         const advanceId = await tripAdvanceModel.createAdvance({
             company_id: companyId,
             trip_id,
             amount: parsedAmount,
-            payment_date: payment_date || null,
+            payment_date: normalizedPaymentDate,
             payment_method: payment_method || null,
             reference_no: reference_no || null
         });

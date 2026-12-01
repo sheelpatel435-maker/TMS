@@ -1,10 +1,26 @@
 const helperDocumentModel = require("../models/helperDocumentModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const { isMissing, firstPresent } = require("../utils/validation");
+const {
+    isMissing,
+    firstPresent,
+    validateDocumentDates
+} = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { publicFileUrl } = require("../middleware/upload");
 const { writeAudit } = require("../utils/audit");
+
+const withValidatedDates = (body, existing = null) => {
+    const dates = validateDocumentDates(
+        body.issue_date !== undefined ? body.issue_date : existing?.issue_date,
+        body.expiry_date !== undefined ? body.expiry_date : existing?.expiry_date
+    );
+    return {
+        ...body,
+        issue_date: dates.issue_date,
+        expiry_date: dates.expiry_date
+    };
+};
 
 const resolveHelperId = (req) =>
     firstPresent(
@@ -58,10 +74,11 @@ const createHelperDocument = async (req, res) => {
             req.body.document_url = publicFileUrl(req.file.filename);
         }
 
+        const payload = withValidatedDates(req.body);
         const id = await helperDocumentModel.createHelperDocument(
             companyId,
             helperId,
-            req.body
+            payload
         );
         await writeAudit(req, "HELPER_DOCUMENT_CREATED", "helper_document", id);
 
@@ -97,10 +114,11 @@ const updateHelperDocument = async (req, res) => {
             req.body.document_url = existing.document_url;
         }
 
+        const payload = withValidatedDates(req.body, existing);
         await helperDocumentModel.updateHelperDocument(
             req.params.id,
             companyId,
-            req.body
+            payload
         );
         await writeAudit(req, "HELPER_DOCUMENT_UPDATED", "helper_document", req.params.id);
 

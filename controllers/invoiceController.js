@@ -1,7 +1,13 @@
 const invoiceModel = require("../models/invoiceModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const { isMissing, isValidAmount, roundMoney, toNumber } = require("../utils/validation");
+const {
+    isMissing,
+    isValidAmount,
+    roundMoney,
+    toNumber,
+    assertDateOrder
+} = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { assertTransition, isAllowedStatus } = require("../utils/statusTransitions");
 const { parseListFilters } = require("../utils/queryFilters");
@@ -79,6 +85,14 @@ const createInvoice = async (req, res) => {
             throw new HttpError(400, "client_id, invoice_number and invoice_date are required");
         }
 
+        const dates = assertDateOrder(
+            invoice_date,
+            due_date,
+            "invoice_date",
+            "due_date",
+            { startRequired: true }
+        );
+
         await assertOwned("clients", client_id, companyId, "Client");
 
         const existing = await invoiceModel.findByNumber(
@@ -98,6 +112,10 @@ const createInvoice = async (req, res) => {
             }
         }
 
+        if (!lineItems.length) {
+            throw new HttpError(400, "At least one invoice line item is required");
+        }
+
         const subtotal = roundMoney(
             lineItems.reduce((sum, item) => sum + Number(item.item_total), 0)
         );
@@ -113,8 +131,8 @@ const createInvoice = async (req, res) => {
             company_id: companyId,
             client_id,
             invoice_number,
-            invoice_date,
-            due_date,
+            invoice_date: dates.start,
+            due_date: dates.end,
             taxable_amount: subtotal,
             subtotal,
             tax_amount: taxAmount,
@@ -202,6 +220,14 @@ const updateInvoice = async (req, res) => {
             throw new HttpError(400, "client_id and invoice_date are required");
         }
 
+        const dates = assertDateOrder(
+            invoice_date,
+            due_date,
+            "invoice_date",
+            "due_date",
+            { startRequired: true }
+        );
+
         await assertOwned("clients", client_id, companyId, "Client");
 
         const lineItems = [];
@@ -210,6 +236,10 @@ const updateInvoice = async (req, res) => {
             for (const item of items) {
                 lineItems.push(await buildLineItem(item, companyId));
             }
+        }
+
+        if (!lineItems.length) {
+            throw new HttpError(400, "At least one invoice line item is required");
         }
 
         const subtotal = roundMoney(
@@ -225,8 +255,8 @@ const updateInvoice = async (req, res) => {
 
         const updated = await invoiceModel.updateInvoice(req.params.id, companyId, {
             client_id,
-            invoice_date,
-            due_date,
+            invoice_date: dates.start,
+            due_date: dates.end,
             taxable_amount: subtotal,
             subtotal,
             tax_amount: taxAmount,

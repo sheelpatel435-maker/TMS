@@ -23,11 +23,13 @@ const {
     PRINT_COPY_TYPES,
     isHexColor
 } = require("../utils/biltyFields");
-const { positiveInteger } = require("../utils/vehicleValidation");
+const { positiveInteger, isoDate } = require("../utils/vehicleValidation");
 
 const LOCKED_BILTY_STATUSES = new Set(["CONFIRMED", "USED", "COMPLETED"]);
 
 const todayIsoDate = () => new Date().toISOString().slice(0, 10);
+const resolveBiltyDate = (value) =>
+    isoDate(value || todayIsoDate(), "bilty_date", false);
 
 const bodyKeysHasDetails = (body) => {
     const ignore = new Set(["status", "bilty_number", "copy_type", "bilty_date"]);
@@ -244,7 +246,7 @@ const reserveBilty = async (req, res) => {
     try {
         const companyId = resolveCompanyId(req);
         const manualNumber = req.body?.bilty_number;
-        const biltyDate = req.body?.bilty_date || todayIsoDate();
+        const biltyDate = resolveBiltyDate(req.body?.bilty_date);
 
         const { id, bilty_number } = await withTransaction(async (connection) => {
             let number = !isMissing(manualNumber)
@@ -352,7 +354,7 @@ const reserveBiltyRange = async (req, res) => {
     try {
         const companyId = resolveCompanyId(req);
         const { from, to, bilty_numbers, count, bilty_date } = req.body || {};
-        const biltyDate = bilty_date || todayIsoDate();
+        const biltyDate = resolveBiltyDate(bilty_date);
 
         const result = await withTransaction(async (connection) => {
             let numbers = [];
@@ -480,7 +482,7 @@ const createBilty = async (req, res) => {
             const data = normalizeBiltyPayload({
                 ...body,
                 bilty_number: number,
-                bilty_date: body.bilty_date || todayIsoDate()
+                bilty_date: resolveBiltyDate(body.bilty_date)
             });
             data.bilty_number = number;
             data.status = biltyStatus;

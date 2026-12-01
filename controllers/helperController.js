@@ -2,7 +2,11 @@ const helperModel = require("../models/helperModel");
 const helperDocumentModel = require("../models/helperDocumentModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const { firstPresent, isMissing } = require("../utils/validation");
+const {
+    firstPresent,
+    isMissing,
+    validateDocumentDates
+} = require("../utils/validation");
 const { resolveCompanyId } = require("../utils/companyScope");
 const { writeAudit } = require("../utils/audit");
 const { withTransaction } = require("../utils/transaction");
@@ -131,12 +135,13 @@ const createHelper = async (req, res) => {
 
         // Admin-created docs are trusted — no separate verification step
         if (!isMissing(document_type) || !isMissing(document_number)) {
+            const dates = validateDocumentDates(issue_date, expiry_date);
             await helperDocumentModel.createHelperDocument(companyId, id, {
                 document_type: document_type || "ID_PROOF",
                 document_number: document_number || null,
                 document_url: document_url || null,
-                issue_date: issue_date || null,
-                expiry_date: expiry_date || null,
+                issue_date: dates.issue_date,
+                expiry_date: dates.expiry_date,
                 status: 1
             });
         }

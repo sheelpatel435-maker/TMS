@@ -1,4 +1,9 @@
 const { HttpError } = require("./httpError");
+const {
+    isoDate,
+    assertDateOrder,
+    validateDocumentDates
+} = require("./vehicleValidation");
 
 const isMissing = (value) =>
     value === undefined || value === null || value === "";
@@ -87,6 +92,18 @@ const firstPresent = (...values) => {
     return undefined;
 };
 
+const requireNonNegativeNumber = (value, fieldName, { optional = false } = {}) => {
+    if (isMissing(value)) {
+        if (optional) return null;
+        throw new HttpError(400, `${fieldName} is required`);
+    }
+    const num = toNumber(value);
+    if (!Number.isFinite(num) || num < 0) {
+        throw new HttpError(400, `${fieldName} must be a number >= 0`);
+    }
+    return num;
+};
+
 module.exports = {
     isMissing,
     toNumber,
@@ -94,7 +111,11 @@ module.exports = {
     isPositiveAmount,
     requirePositiveAmount,
     requireNonNegativeAmount,
+    requireNonNegativeNumber,
     roundMoney,
     toTinyIntStatus,
-    firstPresent
+    firstPresent,
+    isoDate,
+    assertDateOrder,
+    validateDocumentDates
 };

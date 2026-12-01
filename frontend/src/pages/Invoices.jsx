@@ -47,12 +47,20 @@ export default function Invoices() {
     e.preventDefault();
     setMsg("");
     setError("");
+    if (form.due_date && form.invoice_date && form.due_date < form.invoice_date) {
+      setError("Due date must be on or after invoice date");
+      return;
+    }
     try {
       const freight = Number(form.freight || 0);
       const detention = Number(form.detention || 0);
       const hamali = Number(form.hamali || 0);
       const other = Number(form.other_charges || 0);
       const hasLine = freight || detention || hamali || other || form.description;
+      if (!hasLine) {
+        setError("Add at least one line (freight / charges / description)");
+        return;
+      }
 
       await endpoints.createInvoice({
         client_id: Number(form.client_id),
@@ -63,19 +71,17 @@ export default function Invoices() {
         deduction_amount: form.deduction_amount
           ? Number(form.deduction_amount)
           : 0,
-        items: hasLine
-          ? [
-              {
-                trip_id: form.trip_id ? Number(form.trip_id) : undefined,
-                bilty_id: form.bilty_id ? Number(form.bilty_id) : undefined,
-                description: form.description || undefined,
-                freight,
-                detention,
-                hamali,
-                other_charges: other
-              }
-            ]
-          : []
+        items: [
+          {
+            trip_id: form.trip_id ? Number(form.trip_id) : undefined,
+            bilty_id: form.bilty_id ? Number(form.bilty_id) : undefined,
+            description: form.description || undefined,
+            freight,
+            detention,
+            hamali,
+            other_charges: other
+          }
+        ]
       });
       setForm(empty);
       setMsg("Invoice created as DRAFT");
@@ -102,7 +108,8 @@ export default function Invoices() {
         <div>
           <h1 style={{ margin: 0 }}>Invoices</h1>
           <p className="muted">
-            Flow: DRAFT → SENT → PARTIAL / PAID (payments update balance)
+            DRAFT → SENT → PARTIAL / PAID. Due date must be on/after invoice
+            date; at least one line item required.
           </p>
         </div>
       </div>
@@ -152,6 +159,7 @@ export default function Invoices() {
             <span>Due date</span>
             <input
               type="date"
+              min={form.invoice_date || undefined}
               value={form.due_date}
               onChange={(e) => setForm({ ...form, due_date: e.target.value })}
             />

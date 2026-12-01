@@ -121,6 +121,12 @@ const updateStatus = async (req, res) => {
             throw new HttpError(400, "Invalid expense status");
         }
 
+        const companyId = resolveCompanyId(req);
+        const expense = await tripExpenseModel.getExpenseById(req.params.id, companyId);
+        if (!expense) {
+            throw new HttpError(404, "Trip expense not found");
+        }
+
         if (
             status === "APPROVED" &&
             approved_amount != null &&
@@ -129,9 +135,20 @@ const updateStatus = async (req, res) => {
             throw new HttpError(400, "approved_amount must be a valid amount");
         }
 
+        if (
+            status === "APPROVED" &&
+            approved_amount != null &&
+            Number(approved_amount) > Number(expense.requested_amount)
+        ) {
+            throw new HttpError(
+                400,
+                "approved_amount cannot exceed requested_amount"
+            );
+        }
+
         await tripExpenseModel.updateStatus(
             req.params.id,
-            resolveCompanyId(req),
+            companyId,
             status,
             approved_amount
         );

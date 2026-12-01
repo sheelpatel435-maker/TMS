@@ -1,10 +1,21 @@
 const tripFinalReportModel = require("../models/tripFinalReportModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const { isMissing } = require("../utils/validation");
+const {
+    isMissing,
+    assertDateOrder,
+    requireNonNegativeNumber
+} = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { isAllowedStatus } = require("../utils/statusTransitions");
 const { writeAudit } = require("../utils/audit");
+
+const SETTLEMENT_READY = new Set([
+    "DELIVERED",
+    "FINAL_REPORT_SUBMITTED",
+    "VERIFIED",
+    "COMPLETED"
+]);
 
 const createReport = async (req, res) => {
     try {
@@ -24,19 +35,64 @@ const createReport = async (req, res) => {
         }
 
         const companyId = resolveCompanyId(req);
-        await assertOwned("trips", trip_id, companyId, "Trip");
+        const trip = await assertOwned("trips", trip_id, companyId, "Trip");
+
+        if (!SETTLEMENT_READY.has(trip.status) && trip.status !== "IN_TRANSIT") {
+            if (["DRAFT", "CANCELLED", "CLOSED"].includes(trip.status)) {
+                throw new HttpError(
+                    400,
+                    "Final report cannot be submitted for this trip status"
+                );
+            }
+        }
+
+        const { start: normalizedLoading, end: normalizedUnloading } =
+            assertDateOrder(
+                loading_date,
+                unloading_date,
+                "loading_date",
+                "unloading_date"
+            );
+
+        const odoStart = requireNonNegativeNumber(
+            final_odometer_start,
+            "final_odometer_start",
+            { optional: true }
+        );
+        const odoEnd = requireNonNegativeNumber(
+            final_odometer_end,
+            "final_odometer_end",
+            { optional: true }
+        );
+        if (odoStart != null && odoEnd != null && odoEnd < odoStart) {
+            throw new HttpError(
+                400,
+                "final_odometer_end must be on or after final_odometer_start"
+            );
+        }
+
+        const distance = requireNonNegativeNumber(
+            total_distance_km,
+            "total_distance_km",
+            { optional: true }
+        );
+        const loadedQty = requireNonNegativeNumber(
+            req.body.loaded_quantity,
+            "loaded_quantity",
+            { optional: true }
+        );
 
         const reportId = await tripFinalReportModel.createReport({
             company_id: companyId,
             trip_id,
-            report_no,
-            final_odometer_start,
-            final_odometer_end,
-            total_distance_km,
-            loading_date,
-            unloading_date,
+            report_no: String(report_no).trim(),
+            final_odometer_start: odoStart,
+            final_odometer_end: odoEnd,
+            total_distance_km: distance,
+            loading_date: normalizedLoading,
+            unloading_date: normalizedUnloading,
             remarks,
-            loaded_quantity: req.body.loaded_quantity,
+            loaded_quantity: loadedQty,
             submitted_by: req.user.id
         });
 

@@ -4,7 +4,7 @@ const tripBiltyModel = require("../models/tripBiltyModel");
 const tripDocumentModel = require("../models/tripDocumentModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const { isMissing } = require("../utils/validation");
+const { isMissing, assertDateOrder } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { parseListFilters } = require("../utils/queryFilters");
 const { assertTransition, isAllowedStatus } = require("../utils/statusTransitions");
@@ -150,6 +150,13 @@ const createTrip = async (req, res) => {
             throw new HttpError(400, "Source and destination are required");
         }
 
+        const { start: start_date, end: end_date } = assertDateOrder(
+            req.body.start_date,
+            req.body.end_date,
+            "start_date",
+            "end_date"
+        );
+
         // Initial status is server-set only — ignore body.status on create
         const biltyIds = resolveBiltyIds(req.body);
         const vehicle = await assertOwned("vehicles", vehicle_id, companyId, "Vehicle");
@@ -168,6 +175,8 @@ const createTrip = async (req, res) => {
         const id = await tripModel.createTrip(companyId, {
             ...req.body,
             bilty_id: primaryBiltyId,
+            start_date,
+            end_date,
             status: initialStatus
         });
 
@@ -218,6 +227,13 @@ const updateTrip = async (req, res) => {
             throw new HttpError(400, "Source and destination are required");
         }
 
+        const { start: start_date, end: end_date } = assertDateOrder(
+            req.body.start_date !== undefined ? req.body.start_date : trip.start_date,
+            req.body.end_date !== undefined ? req.body.end_date : trip.end_date,
+            "start_date",
+            "end_date"
+        );
+
         const biltyIds = resolveBiltyIds(req.body);
         const vehicle = await assertOwned("vehicles", vehicle_id, companyId, "Vehicle");
         await assertTripCrew(
@@ -234,7 +250,9 @@ const updateTrip = async (req, res) => {
         const primaryBiltyId = tripBiltyModel.primaryBiltyId(biltyIds);
         await tripModel.updateTrip(req.params.id, companyId, {
             ...req.body,
-            bilty_id: primaryBiltyId
+            bilty_id: primaryBiltyId,
+            start_date,
+            end_date
         });
         await tripBiltyModel.replaceForTrip(companyId, trip.id, biltyIds);
         await saveStops(companyId, trip.id, stops);

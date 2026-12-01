@@ -25,7 +25,8 @@ const empty = {
   client_id: "",
   source: "",
   destination: "",
-  start_date: ""
+  start_date: "",
+  end_date: ""
 };
 
 export default function Trips() {
@@ -64,6 +65,10 @@ export default function Trips() {
     e.preventDefault();
     setMsg("");
     setError("");
+    if (form.start_date && form.end_date && form.end_date < form.start_date) {
+      setError("End date must be on or after start date");
+      return;
+    }
     try {
       const payload = {
         vehicle_id: Number(form.vehicle_id),
@@ -75,6 +80,7 @@ export default function Trips() {
         destination: form.destination
       };
       if (form.start_date) payload.start_date = form.start_date;
+      if (form.end_date) payload.end_date = form.end_date;
 
       const res = await endpoints.createTrip(payload);
       setForm(empty);
@@ -226,7 +232,19 @@ export default function Trips() {
               onChange={(e) => setForm({ ...form, start_date: e.target.value })}
             />
           </label>
+          <label className="field">
+            <span>End date</span>
+            <input
+              type="date"
+              min={form.start_date || undefined}
+              value={form.end_date}
+              onChange={(e) => setForm({ ...form, end_date: e.target.value })}
+            />
+          </label>
         </div>
+        <p className="muted" style={{ margin: 0 }}>
+          Dates optional; if both set, end must be on/after start (YYYY-MM-DD).
+        </p>
         <button className="btn btn-primary">Create trip</button>
       </form>
 
