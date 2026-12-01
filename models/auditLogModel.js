@@ -19,14 +19,12 @@ const insertAudit = async (data, executor = db) => {
 };
 
 const getAuditLogs = async (companyId, pagination) => {
-    const where = companyId ? "company_id = ?" : "";
-    const params = companyId ? [companyId] : [];
-
+    // Tenant isolation: never return cross-company audits
     return paginatedSelect(db, {
         table: "audit_logs",
         columns: "*",
-        where,
-        params,
+        where: "company_id = ?",
+        params: [companyId],
         pagination
     });
 };

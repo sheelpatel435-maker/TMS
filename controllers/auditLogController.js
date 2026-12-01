@@ -1,14 +1,12 @@
 const auditLogModel = require("../models/auditLogModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError } = require("../utils/httpError");
-const { isSuperAdmin } = require("../utils/roles");
 const { resolveCompanyId } = require("../utils/companyScope");
 
 const getAuditLogs = async (req, res) => {
     try {
-        const companyId = isSuperAdmin(req.user) && !req.query.company_id
-            ? null
-            : resolveCompanyId(req);
+        // Always session company only — never cross-tenant (incl. Super Admin)
+        const companyId = resolveCompanyId(req);
 
         const { rows: logs, pagination } = await auditLogModel.getAuditLogs(
             companyId,
@@ -17,6 +15,7 @@ const getAuditLogs = async (req, res) => {
 
         return res.status(200).json({
             success: true,
+            company_id: companyId,
             logs,
             pagination
         });

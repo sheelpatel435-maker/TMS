@@ -397,9 +397,13 @@ const spec = {
             })
         },
         "/api/audit-logs": {
-            get: secured("Reports", "Who changed what. Needs Audit Logs view, admins always pass.", {
-                parameters: listParams
-            })
+            get: secured(
+                "Reports",
+                "Audit history for the session company only (Super Admin must select company context first). Needs Audit Logs view; admins always pass.",
+                {
+                    parameters: listParams
+                }
+            )
         }
     }
 };
