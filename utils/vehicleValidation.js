@@ -192,7 +192,10 @@ const assertDateOrder = (
     const start = isoDate(startValue, startName, !startRequired);
     const end = isoDate(endValue, endName, !endRequired);
     if (start && end && end < start) {
-        throw new HttpError(400, `${endName} must be on or after ${startName}`);
+        throw new HttpError(
+            400,
+            `${endName} cannot be before ${startName} (including earlier months)`
+        );
     }
     return { [startName]: start, [endName]: end, start, end };
 };

@@ -4,11 +4,7 @@ const tripBiltyModel = require("../models/tripBiltyModel");
 const tripDocumentModel = require("../models/tripDocumentModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
-const {
-    isMissing,
-    assertDateOrder,
-    assertNotBeforeCurrentMonth
-} = require("../utils/validation");
+const { isMissing, assertDateOrder } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { parseListFilters } = require("../utils/queryFilters");
 const { assertTransition, isAllowedStatus } = require("../utils/statusTransitions");
@@ -154,16 +150,13 @@ const createTrip = async (req, res) => {
             throw new HttpError(400, "Source and destination are required");
         }
 
+        // end_date cannot be before start_date (covers previous-month end)
         const { start: start_date, end: end_date } = assertDateOrder(
             req.body.start_date,
             req.body.end_date,
             "start_date",
             "end_date"
         );
-        // Business rule: cannot create trip with start in a previous month
-        if (start_date) {
-            assertNotBeforeCurrentMonth(start_date, "start_date");
-        }
 
         // Initial status is server-set only — ignore body.status on create
         const biltyIds = resolveBiltyIds(req.body);
@@ -241,15 +234,6 @@ const updateTrip = async (req, res) => {
             "start_date",
             "end_date"
         );
-        // Only enforce month floor when start_date is newly provided/changed
-        if (
-            start_date &&
-            req.body.start_date !== undefined &&
-            String(req.body.start_date).slice(0, 10) !==
-                String(trip.start_date || "").slice(0, 10)
-        ) {
-            assertNotBeforeCurrentMonth(start_date, "start_date");
-        }
 
         const biltyIds = resolveBiltyIds(req.body);
         const vehicle = await assertOwned("vehicles", vehicle_id, companyId, "Vehicle");
