@@ -2,7 +2,8 @@ const { HttpError } = require("./httpError");
 
 const TRANSITIONS = {
     invoice: {
-        DRAFT: ["SENT", "CANCELLED"],
+        DRAFT: ["APPROVED", "SENT", "CANCELLED"],
+        APPROVED: ["SENT", "CANCELLED"],
         SENT: ["PARTIAL", "PAID", "CANCELLED"],
         PARTIAL: ["PAID", "CANCELLED"],
         PAID: ["CANCELLED"],

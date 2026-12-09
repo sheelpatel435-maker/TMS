@@ -6,33 +6,87 @@ const { assertTransition } = require("../utils/statusTransitions");
 const invoiceModel = require("./invoiceModel");
 
 const createPayment = async (data) => {
-    const [result] = await db.execute(
-        `INSERT INTO invoice_payments
-        (
-            company_id,
-            invoice_id,
-            payment_date,
-            gross_amount,
-            deduction_amount,
-            net_received_amount,
-            payment_method,
-            reference_no,
-            status
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
-        [
-            data.company_id,
-            data.invoice_id,
-            data.payment_date,
-            data.gross_amount,
-            data.deduction_amount,
-            data.net_received_amount,
-            data.payment_method,
-            data.reference_no || null
-        ]
-    );
+    const connection = await db.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [invoiceRows] = await connection.execute(
+            `SELECT *
+             FROM invoices
+             WHERE id = ? AND company_id = ?
+             LIMIT 1
+             FOR UPDATE`,
+            [data.invoice_id, data.company_id]
+        );
+        const invoice = invoiceRows[0];
+        if (!invoice) {
+            throw new HttpError(404, "Invoice not found");
+        }
+        if (!["SENT", "PARTIAL"].includes(invoice.status)) {
+            throw new HttpError(400, "Payments can only be recorded for sent or partially paid invoices");
+        }
 
-    return result.insertId;
+        const [pendingRows] = await connection.execute(
+            `SELECT COALESCE(SUM(gross_amount), 0) AS pending_amount
+             FROM invoice_payments
+             WHERE company_id = ? AND invoice_id = ? AND status = 'PENDING'`,
+            [data.company_id, data.invoice_id]
+        );
+        const availableBalance = roundMoney(
+            Number(invoice.balance_amount) - Number(pendingRows[0]?.pending_amount || 0)
+        );
+        if (data.gross_amount > availableBalance + 0.009) {
+            throw new HttpError(
+                400,
+                `Payment amount exceeds the remaining unreserved balance (${Math.max(0, availableBalance)})`
+            );
+        }
+
+        const [result] = await connection.execute(
+            `INSERT INTO invoice_payments
+            (
+                company_id, invoice_id, payment_date, gross_amount,
+                deduction_amount, net_received_amount, payment_method,
+                reference_no, bank_details, transaction_id, notes, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+            [
+                data.company_id,
+                data.invoice_id,
+                data.payment_date,
+                data.gross_amount,
+                0,
+                data.gross_amount,
+                data.payment_method,
+                data.reference_no || null,
+                data.bank_details || null,
+                data.transaction_id || null,
+                data.notes || null
+            ]
+        );
+
+        for (const deduction of data.deductions || []) {
+            await connection.execute(
+                `INSERT INTO invoice_payment_deductions
+                (company_id, invoice_payment_id, deduction_type, amount, remarks)
+                VALUES (?, ?, ?, ?, ?)`,
+                [
+                    data.company_id,
+                    result.insertId,
+                    deduction.deduction_type,
+                    deduction.amount,
+                    deduction.remarks || null
+                ]
+            );
+        }
+        await recalcHeaderTotals(connection, result.insertId, data.company_id);
+        await connection.commit();
+        return result.insertId;
+    } catch (error) {
+        await connection.rollback();
+        throw error;
+    } finally {
+        connection.release();
+    }
 };
 
 const getPayments = async (companyId, pagination) => {
@@ -54,7 +108,15 @@ const getPaymentById = async (id, companyId) => {
         [id, companyId]
     );
 
-    return rows[0];
+    if (!rows[0]) return null;
+    const [deductions] = await db.execute(
+        `SELECT id, deduction_type, amount, remarks, created_at
+         FROM invoice_payment_deductions
+         WHERE invoice_payment_id = ? AND company_id = ?
+         ORDER BY id ASC`,
+        [id, companyId]
+    );
+    return { ...rows[0], deductions };
 };
 
 const recalcHeaderTotals = async (connection, paymentId, companyId) => {
@@ -97,7 +159,7 @@ const recalcHeaderTotals = async (connection, paymentId, companyId) => {
     };
 };
 
-const updateStatus = async (id, companyId, status) => {
+const updateStatus = async (id, companyId, status, userId = null) => {
     const connection = await db.getConnection();
 
     try {
@@ -141,27 +203,19 @@ const updateStatus = async (id, companyId, status) => {
 
         await connection.execute(
             `UPDATE invoice_payments
-             SET status = ?
+             SET status = ?,
+                 confirmed_by = CASE WHEN ? = 'CONFIRMED' THEN ? ELSE confirmed_by END,
+                 confirmed_at = CASE WHEN ? = 'CONFIRMED' THEN CURRENT_TIMESTAMP ELSE confirmed_at END
              WHERE id = ? AND company_id = ?`,
-            [nextStatus, id, companyId]
+            [nextStatus, nextStatus, userId, nextStatus, id, companyId]
         );
 
         if (payment.status === "PENDING" && nextStatus === "CONFIRMED") {
-            await invoiceModel.applyPaymentToBalance(
-                connection,
-                invoice,
-                payment.net_received_amount,
-                "credit"
-            );
+            await invoiceModel.recalculateInvoiceBalance(connection, invoice);
         }
 
         if (payment.status === "CONFIRMED" && nextStatus === "CANCELLED") {
-            await invoiceModel.applyPaymentToBalance(
-                connection,
-                invoice,
-                payment.net_received_amount,
-                "debit"
-            );
+            await invoiceModel.recalculateInvoiceBalance(connection, invoice);
         }
 
         await connection.commit();

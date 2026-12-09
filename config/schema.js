@@ -322,8 +322,18 @@ const ensureTenantCompositeKeys = async () => {
             "FOREIGN KEY (company_id, client_id) REFERENCES clients (company_id, id)"
         ],
         [
+            "client_email_recipients",
+            "fk_client_email_recipients_client_company",
+            "FOREIGN KEY (company_id, client_id) REFERENCES clients (company_id, id)"
+        ],
+        [
             "invoice_taxes",
             "fk_invoice_taxes_invoice_company",
+            "FOREIGN KEY (company_id, invoice_id) REFERENCES invoices (company_id, id)"
+        ],
+        [
+            "invoice_delivery_logs",
+            "fk_invoice_delivery_logs_invoice_company",
             "FOREIGN KEY (company_id, invoice_id) REFERENCES invoices (company_id, id)"
         ],
         [
@@ -360,6 +370,104 @@ const ensureSchema = async () => {
         "invoices",
         "due_date",
         "DATE NULL DEFAULT NULL"
+    );
+    await addColumnIfMissing("clients", "contact_person", "VARCHAR(150) NULL DEFAULT NULL");
+    await addColumnIfMissing("clients", "billing_address", "VARCHAR(500) NULL DEFAULT NULL");
+    await addColumnIfMissing("clients", "payment_terms_days", "SMALLINT UNSIGNED NOT NULL DEFAULT 0");
+    await addColumnIfMissing("clients", "tax_preference", "VARCHAR(20) NOT NULL DEFAULT 'AUTO'");
+    await addColumnIfMissing("clients", "tax_rate", "DECIMAL(5,2) NOT NULL DEFAULT 0.00");
+    await addColumnIfMissing("clients", "hsn_sac", "VARCHAR(20) NOT NULL DEFAULT '996791'");
+
+    await addColumnIfMissing("companies", "legal_name", "VARCHAR(200) NULL DEFAULT NULL");
+    await addColumnIfMissing("companies", "billing_address", "VARCHAR(500) NULL DEFAULT NULL");
+    await addColumnIfMissing("companies", "gstin", "VARCHAR(15) NULL DEFAULT NULL");
+    await addColumnIfMissing("companies", "state_code", "VARCHAR(10) NULL DEFAULT NULL");
+    await addColumnIfMissing("companies", "contact_phone", "VARCHAR(30) NULL DEFAULT NULL");
+    await addColumnIfMissing("companies", "billing_email", "VARCHAR(150) NULL DEFAULT NULL");
+
+    const invoiceColumns = [
+        ["supplier_legal_name", "VARCHAR(200) NULL DEFAULT NULL"],
+        ["supplier_address", "VARCHAR(500) NULL DEFAULT NULL"],
+        ["supplier_gstin", "VARCHAR(15) NULL DEFAULT NULL"],
+        ["supplier_state_code", "VARCHAR(10) NULL DEFAULT NULL"],
+        ["client_name", "VARCHAR(200) NULL DEFAULT NULL"],
+        ["client_billing_address", "VARCHAR(500) NULL DEFAULT NULL"],
+        ["client_gstin", "VARCHAR(15) NULL DEFAULT NULL"],
+        ["client_state_code", "VARCHAR(10) NULL DEFAULT NULL"],
+        ["service_description", "VARCHAR(255) NOT NULL DEFAULT 'Transportation of Goods by Road'"],
+        ["hsn_sac", "VARCHAR(20) NOT NULL DEFAULT '996791'"],
+        ["payment_terms", "VARCHAR(100) NULL DEFAULT NULL"],
+        ["total_quantity", "DECIMAL(14,3) NOT NULL DEFAULT 0.000"],
+        ["approved_by", "BIGINT UNSIGNED NULL DEFAULT NULL"],
+        ["approved_at", "DATETIME NULL DEFAULT NULL"],
+        ["sent_at", "DATETIME NULL DEFAULT NULL"]
+    ];
+    for (const [column, definition] of invoiceColumns) {
+        await addColumnIfMissing("invoices", column, definition);
+    }
+
+    const invoiceItemColumns = [
+        ["consignor_invoice_number", "VARCHAR(100) NULL DEFAULT NULL"],
+        ["consignor_invoice_date", "DATE NULL DEFAULT NULL"],
+        ["consignor_name", "VARCHAR(200) NULL DEFAULT NULL"],
+        ["from_location", "VARCHAR(200) NULL DEFAULT NULL"],
+        ["destination", "VARCHAR(200) NULL DEFAULT NULL"],
+        ["vehicle_type", "VARCHAR(100) NULL DEFAULT NULL"],
+        ["vehicle_number", "VARCHAR(50) NULL DEFAULT NULL"],
+        ["gr_lr_number", "VARCHAR(100) NULL DEFAULT NULL"],
+        ["reporting_date", "DATE NULL DEFAULT NULL"],
+        ["delivery_date", "DATE NULL DEFAULT NULL"],
+        ["quantity", "DECIMAL(12,3) NULL DEFAULT NULL"],
+        ["touchpoint_charges", "DECIMAL(12,2) NOT NULL DEFAULT 0.00"]
+    ];
+    for (const [column, definition] of invoiceItemColumns) {
+        await addColumnIfMissing("invoice_items", column, definition);
+    }
+
+    await addColumnIfMissing("invoice_payments", "bank_details", "VARCHAR(255) NULL DEFAULT NULL");
+    await addColumnIfMissing("invoice_payments", "transaction_id", "VARCHAR(150) NULL DEFAULT NULL");
+    await addColumnIfMissing("invoice_payments", "notes", "VARCHAR(500) NULL DEFAULT NULL");
+    await addColumnIfMissing("invoice_payments", "confirmed_by", "BIGINT UNSIGNED NULL DEFAULT NULL");
+    await addColumnIfMissing("invoice_payments", "confirmed_at", "DATETIME NULL DEFAULT NULL");
+
+    await db.query(`
+        CREATE TABLE IF NOT EXISTS client_email_recipients (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            company_id BIGINT UNSIGNED NOT NULL,
+            client_id BIGINT UNSIGNED NOT NULL,
+            email VARCHAR(150) NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_client_recipient_email (company_id, client_id, email),
+            KEY idx_client_recipient_company_client (company_id, client_id)
+        )
+    `);
+
+    await db.query(`
+        CREATE TABLE IF NOT EXISTS invoice_delivery_logs (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            company_id BIGINT UNSIGNED NOT NULL,
+            invoice_id BIGINT UNSIGNED NOT NULL,
+            event_type ENUM('PDF_GENERATED','EMAIL_SENT','EMAIL_FAILED') NOT NULL,
+            recipients TEXT NULL,
+            status ENUM('SUCCESS','FAILED') NOT NULL,
+            details VARCHAR(1000) NULL,
+            created_by BIGINT UNSIGNED NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_invoice_delivery_company_invoice (company_id, invoice_id),
+            KEY idx_invoice_delivery_created (created_at)
+        )
+    `);
+
+    await db.query(`
+        ALTER TABLE invoices
+        MODIFY COLUMN status VARCHAR(30) NOT NULL DEFAULT 'DRAFT'
+    `);
+    await addUniqueIfMissing(
+        "invoices",
+        "uq_invoices_company_number",
+        "(company_id, invoice_number)"
     );
 
     await addColumnIfMissing(
@@ -485,21 +593,6 @@ const ensureSchema = async () => {
         "uq_bilties_company_number",
         "(company_id, bilty_number)"
     );
-
-    await db.query(`
-        CREATE TABLE IF NOT EXISTS bilty_sequences (
-            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            company_id BIGINT UNSIGNED NOT NULL,
-            prefix VARCHAR(20) NOT NULL DEFAULT '',
-            next_number BIGINT UNSIGNED NOT NULL DEFAULT 1,
-            pad_width INT NOT NULL DEFAULT 5,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                ON UPDATE CURRENT_TIMESTAMP,
-            PRIMARY KEY (id),
-            UNIQUE KEY uq_bilty_sequences_company (company_id)
-        )
-    `);
 
     await db.query(`
         CREATE TABLE IF NOT EXISTS bilty_charges (

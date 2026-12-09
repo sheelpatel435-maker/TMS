@@ -30,6 +30,22 @@ const createDeduction = async (data) => {
             );
         }
 
+        const [existingRows] = await connection.execute(
+            `SELECT COALESCE(SUM(amount), 0) AS deduction_total
+             FROM invoice_payment_deductions
+             WHERE invoice_payment_id = ? AND company_id = ?`,
+            [data.invoice_payment_id, data.company_id]
+        );
+        if (
+            Number(existingRows[0]?.deduction_total || 0) + Number(data.amount) >
+            Number(payment.gross_amount) + 0.009
+        ) {
+            throw new HttpError(
+                400,
+                "Total deductions cannot exceed the payment amount"
+            );
+        }
+
         const [result] = await connection.execute(
             `INSERT INTO invoice_payment_deductions
             (

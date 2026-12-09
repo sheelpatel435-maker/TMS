@@ -420,7 +420,27 @@ const resources = [
     }, ["vehicle_type_id", "registration_no", "make", "model", "ownership"]],
     ["Drivers", "/api/drivers", "driver", { name: "Ramesh", mobile: "9000000001" }, ["name", "mobile"]],
     ["Helpers", "/api/helpers", "helper", { name: "Suresh", mobile: "9000000002" }, ["name", "mobile"]],
-    ["Clients", "/api/clients", "client", { name: "Acme Corp", mobile: "8111111111", gst_number: "27AAAAA0000A1Z5" }, ["name"]],
+    [
+        "Clients",
+        "/api/clients",
+        "company-scoped client billing profile",
+        {
+            name: "Acme Corp",
+            contact_person: "Accounts",
+            mobile: "8111111111",
+            billing_email: "accounts@acme.example",
+            email_recipients: ["billing@acme.example", "ap@acme.example"],
+            billing_address: "Mumbai",
+            gst_number: "27AAAAA0000A1Z5",
+            state_code: "27",
+            payment_terms: "Net 30",
+            payment_terms_days: 30,
+            tax_preference: "AUTO",
+            tax_rate: 18,
+            hsn_sac: "996791"
+        },
+        ["name"]
+    ],
     [
         "Bilty",
         "/api/bilties",
@@ -467,33 +487,97 @@ for (const [tag, path, summary, example, required] of resources) {
     spec.paths[`${path}/{id}`] = itemOps(tag, summary, example);
 }
 
+spec.paths["/api/clients"] = {
+    get: secured("Clients", "List company-scoped client billing profiles and invoice recipients", {
+        parameters: listParams
+    }),
+    post: secured("Clients", "Create a client billing profile", {
+        requestBody: jsonBody(
+            {
+                name: "Acme Corp",
+                contact_person: "Accounts",
+                mobile: "8111111111",
+                billing_email: "accounts@acme.example",
+                email_recipients: ["billing@acme.example", "ap@acme.example"],
+                billing_address: "Mumbai",
+                gst_number: "27AAAAA0000A1Z5",
+                state_code: "27",
+                payment_terms: "Net 30",
+                payment_terms_days: 30,
+                tax_preference: "AUTO",
+                tax_rate: 18,
+                hsn_sac: "996791"
+            },
+            ["name"]
+        ),
+        responses: created
+    })
+};
+spec.paths["/api/clients/{id}"] = itemOps("Clients", "client billing profile", {
+    contact_person: "Accounts",
+    billing_email: "accounts@acme.example",
+    email_recipients: ["billing@acme.example"],
+    billing_address: "Mumbai",
+    state_code: "27",
+    payment_terms_days: 30,
+    tax_preference: "AUTO",
+    tax_rate: 18,
+    hsn_sac: "996791"
+});
+
+spec.paths["/api/companies"] = {
+    get: secured("Access", "List companies and transporter legal details"),
+    post: secured("Access", "Create a company and its admin", {
+        requestBody: jsonBody({
+            name: "Transport Company",
+            legal_name: "Transport Company Pvt Ltd",
+            billing_address: "Mumbai",
+            gstin: "27AAAAA0000A1Z5",
+            state_code: "27",
+            contact_phone: "9000000000",
+            billing_email: "accounts@transport.example",
+            admin_name: "Admin",
+            admin_mobile: "9000000001",
+            admin_email: "admin@transport.example",
+            admin_password: "Secret123"
+        }, ["name", "admin_name", "admin_mobile", "admin_password"]),
+        responses: created
+    })
+};
+spec.paths["/api/companies/{id}"] = {
+    get: secured("Access", "Get company legal details", { parameters: [idParam] }),
+    put: secured("Access", "Update company and transporter legal details", {
+        parameters: [idParam],
+        requestBody: jsonBody({
+            name: "Transport Company",
+            legal_name: "Transport Company Pvt Ltd",
+            billing_address: "Mumbai",
+            gstin: "27AAAAA0000A1Z5",
+            state_code: "27",
+            contact_phone: "9000000000",
+            billing_email: "accounts@transport.example",
+            status: 1
+        })
+    })
+};
+
 spec.paths["/api/bilties/reserve"] = {
     post: secured(
         "Bilty",
-        "Reserve next bilty number (auto from sequence if bilty_number omitted). Body optional: bilty_number, bilty_date. Returns form.id + form.bilty_number for read-only display."
+        "Reserve a random available five-digit bilty number when bilty_number is omitted. Body optional: bilty_number, bilty_date. Returns form.id + form.bilty_number for read-only display."
     )
 };
 spec.paths["/api/bilties/prepare-form"] = {
     post: secured(
         "Bilty",
-        "Open new bilty form: allocates next number immediately (same as auto reserve). Call on form mount; show bilty_number read-only."
+        "Open a new bilty form: reserves a random available five-digit number immediately. Call on form mount; show bilty_number read-only."
     )
 };
 spec.paths["/api/bilties/reserve-range"] = {
     post: secured(
         "Bilty",
-        "Reserve many numbers. Prefer count (auto sequence), or from/to, or bilty_numbers[]."
+        "Reserve many numbers. Prefer count (random available numbers), or from/to, or bilty_numbers[]."
     )
-};
-spec.paths["/api/bilties/sequence"] = {
-    get: secured("Bilty", "Get company bilty number sequence (prefix, next_number, pad_width)"),
-    put: secured("Bilty", "Update company bilty number sequence", {
-        requestBody: jsonBody({
-            prefix: "",
-            next_number: 68257,
-            pad_width: 5
-        })
-    })
 };
 spec.paths["/api/bilties/copy-settings"] = {
     get: secured(
@@ -874,8 +958,26 @@ spec.paths["/api/invoices"] = {
                 client_id: 1,
                 invoice_number: "INV-1001",
                 invoice_date: "2026-11-04",
-                tax_amount: 18,
-                items: [{ description: "Freight", freight: 1000, trip_id: 1 }]
+                items: [{
+                    trip_id: 1,
+                    bilty_id: 1,
+                    consignor_invoice_number: "CI-22",
+                    consignor_invoice_date: "2026-11-03",
+                    consignor_name: "Supplier",
+                    from_location: "Mumbai",
+                    destination: "Pune",
+                    vehicle_type: "Truck",
+                    vehicle_number: "MH12AB1234",
+                    gr_lr_number: "BL-001",
+                    reporting_date: "2026-11-03",
+                    delivery_date: "2026-11-04",
+                    quantity: 12,
+                    freight: 1000,
+                    detention: 0,
+                    hamali: 0,
+                    other_charges: 0,
+                    touchpoint_charges: 0
+                }]
             },
             ["client_id", "invoice_number", "invoice_date"]
         ),
@@ -890,7 +992,41 @@ spec.paths["/api/invoices/{id}"] = itemOps("Invoices", "invoice", {
 spec.paths["/api/invoices/{id}/print"] = {
     get: secured("Invoices", "Printable HTML invoice", { parameters: [idParam] })
 };
-spec.paths["/api/invoices/{id}/status"] = statusPatch("Invoices", "invoice", "SENT");
+spec.paths["/api/invoices/{id}/pdf"] = {
+    get: secured("Invoices", "Generate and log a PDF copy of an invoice", {
+        parameters: [idParam]
+    })
+};
+spec.paths["/api/invoices/{id}/email"] = {
+    post: secured(
+        "Invoices",
+        "Email an approved invoice PDF to the client's billing email and configured recipients; delivery attempts are logged."
+    )
+};
+spec.paths["/api/invoices/{id}/delivery-logs"] = {
+    get: secured("Invoices", "List PDF-generation and email-delivery logs", {
+        parameters: [idParam]
+    })
+};
+spec.paths["/api/invoices/rebill"] = {
+    post: secured(
+        "Invoices",
+        "Create a replacement invoice for previously billed, cancelled transport lines. Requires invoice approval permission.",
+        {
+            requestBody: jsonBody(
+                {
+                    client_id: 1,
+                    invoice_number: "INV-1002",
+                    invoice_date: "2026-11-04",
+                    items: [{ bilty_id: 1, freight: 1000 }]
+                },
+                ["client_id", "invoice_number", "invoice_date", "items"]
+            ),
+            responses: created
+        }
+    )
+};
+spec.paths["/api/invoices/{id}/status"] = statusPatch("Invoices", "invoice", "APPROVED");
 
 spec.paths["/api/invoice-payments"] = crud(
     "Payments",
@@ -900,7 +1036,10 @@ spec.paths["/api/invoice-payments"] = crud(
         payment_date: "2026-11-04",
         payment_method: "UPI",
         gross_amount: 500,
-        reference_no: "UPI123"
+        reference_no: "UPI123",
+        bank_details: "HDFC Bank",
+        transaction_id: "UPI123",
+        deductions: [{ deduction_type: "TDS", amount: 25 }]
     },
     ["invoice_id", "payment_date", "payment_method"]
 );

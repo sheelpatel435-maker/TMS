@@ -1,10 +1,12 @@
 const db = require("../config/db");
 
-const columns = "id, name, status, created_at, updated_at";
+const columns = `id, name, legal_name, billing_address, gstin, state_code,
+                 contact_phone, billing_email, status, created_at, updated_at`;
 
 const listActive = async () => {
     const [rows] = await db.execute(
-        `SELECT id, name, status
+        `SELECT id, name, legal_name, billing_address, gstin, state_code,
+                contact_phone, billing_email, status
          FROM companies
          WHERE status = 1
          ORDER BY name ASC`
@@ -48,12 +50,21 @@ const findByName = async (name) => {
     return rows[0] || null;
 };
 
-const createCompany = async (name, connection = null) => {
+const createCompany = async (name, connection = null, data = {}) => {
     const executor = connection || db;
     const [result] = await executor.execute(
-        `INSERT INTO companies (name, status)
-         VALUES (?, 1)`,
-        [name]
+        `INSERT INTO companies
+         (name, legal_name, billing_address, gstin, state_code, contact_phone, billing_email, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+            name,
+            data.legal_name || null,
+            data.billing_address || null,
+            data.gstin || null,
+            data.state_code || null,
+            data.contact_phone || null,
+            data.billing_email || null
+        ]
     );
 
     return result.insertId;
@@ -63,9 +74,25 @@ const updateCompany = async (id, data) => {
     const [result] = await db.execute(
         `UPDATE companies
          SET name = ?,
+             legal_name = ?,
+             billing_address = ?,
+             gstin = ?,
+             state_code = ?,
+             contact_phone = ?,
+             billing_email = ?,
              status = ?
          WHERE id = ?`,
-        [data.name, data.status, id]
+        [
+            data.name,
+            data.legal_name || null,
+            data.billing_address || null,
+            data.gstin || null,
+            data.state_code || null,
+            data.contact_phone || null,
+            data.billing_email || null,
+            data.status,
+            id
+        ]
     );
 
     return result.affectedRows;

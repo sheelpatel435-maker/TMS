@@ -7,7 +7,8 @@ const {
     isValidAmount,
     roundMoney,
     toNumber,
-    isoDate
+    isoDate,
+    requirePositiveAmount
 } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { isAllowedStatus } = require("../utils/statusTransitions");
@@ -25,7 +26,11 @@ const createPayment = async (req, res) => {
             gross_amount,
             deduction_amount,
             net_received_amount,
-            payment_method
+            payment_method,
+            deductions,
+            bank_details,
+            transaction_id,
+            notes
         } = req.body;
 
         if (isMissing(invoice_id) || isMissing(payment_date) || isMissing(payment_method)) {
@@ -44,8 +49,11 @@ const createPayment = async (req, res) => {
             "Invoice"
         );
 
-        if (["DRAFT", "CANCELLED"].includes(invoice.status)) {
-            throw new HttpError(400, "Payments cannot be added to this invoice");
+        if (!["SENT", "PARTIAL"].includes(invoice.status)) {
+            throw new HttpError(
+                400,
+                "Payments can only be recorded for sent or partially paid invoices"
+            );
         }
 
         const gross = firstPresent(gross_amount, gross_payment_amount, amount);
@@ -55,31 +63,79 @@ const createPayment = async (req, res) => {
         }
 
         const grossRounded = roundMoney(gross);
-        const balance = roundMoney(invoice.balance_amount);
-        if (grossRounded > balance + 0.009) {
-            throw new HttpError(
-                400,
-                `Payment amount cannot exceed invoice balance (${balance})`
-            );
+        let normalizedDeductions = [];
+        if (deductions !== undefined && !Array.isArray(deductions)) {
+            throw new HttpError(400, "deductions must be an array");
+        }
+        if (Array.isArray(deductions)) {
+            normalizedDeductions = deductions.map((deduction, index) => {
+                if (!["TDS", "OTHER"].includes(deduction.deduction_type)) {
+                    throw new HttpError(
+                        400,
+                        `deductions[${index}].deduction_type must be TDS or OTHER`
+                    );
+                }
+                return {
+                    deduction_type: deduction.deduction_type,
+                    amount: requirePositiveAmount(
+                        deduction.amount,
+                        `deductions[${index}].amount`
+                    ),
+                    remarks: String(deduction.remarks || "").trim() || null
+                };
+            });
+        } else if (isValidAmount(deduction_amount) && Number(deduction_amount) > 0) {
+            const deductionType = req.body.deduction_type || "TDS";
+            if (!["TDS", "OTHER"].includes(deductionType)) {
+                throw new HttpError(400, "deduction_type must be TDS or OTHER");
+            }
+            normalizedDeductions = [{
+                deduction_type: deductionType,
+                amount: requirePositiveAmount(deduction_amount, "deduction_amount"),
+                remarks: req.body.deduction_remarks || null
+            }];
         }
 
-        const deduction = isValidAmount(deduction_amount)
-            ? roundMoney(deduction_amount)
-            : 0;
-        const net = isValidAmount(net_received_amount)
-            ? roundMoney(net_received_amount)
-            : roundMoney(toNumber(gross) - deduction);
+        const deductionTotal = roundMoney(
+            normalizedDeductions.reduce((sum, item) => sum + item.amount, 0)
+        );
+        if (deductionTotal > grossRounded + 0.009) {
+            throw new HttpError(400, "Total deductions cannot exceed the payment amount");
+        }
+        const net = roundMoney(grossRounded - deductionTotal);
+        if (
+            net_received_amount !== undefined &&
+            (!isValidAmount(net_received_amount) ||
+                Math.abs(roundMoney(net_received_amount) - net) > 0.009)
+        ) {
+            throw new HttpError(
+                400,
+                "net_received_amount must equal payment amount minus deductions"
+            );
+        }
 
         const paymentId = await invoicePaymentModel.createPayment({
             company_id: companyId,
             invoice_id,
             payment_date: normalizedPaymentDate,
             gross_amount: grossRounded,
-            deduction_amount: deduction,
-            net_received_amount: net < 0 ? 0 : net,
+            deduction_amount: deductionTotal,
+            net_received_amount: net,
             payment_method,
-            reference_no: firstPresent(reference_no, payment_reference)
+            reference_no: firstPresent(reference_no, payment_reference),
+            bank_details,
+            transaction_id,
+            notes,
+            deductions: normalizedDeductions
         });
+        await writeAudit(
+            req,
+            "INVOICE_PAYMENT_CREATED",
+            "invoice_payment",
+            paymentId,
+            undefined,
+            { required: true }
+        );
 
         return res.status(201).json({
             success: true,
@@ -144,14 +200,17 @@ const updateStatus = async (req, res) => {
         await invoicePaymentModel.updateStatus(
             req.params.id,
             resolveCompanyId(req),
-            status
+            status,
+            req.user?.id || null
         );
 
         await writeAudit(
             req,
             status === "CONFIRMED" ? "PAYMENT_CONFIRMED" : "PAYMENT_STATUS_UPDATED",
             "invoice_payment",
-            req.params.id
+            req.params.id,
+            undefined,
+            { required: true }
         );
 
         return res.status(200).json({

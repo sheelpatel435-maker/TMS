@@ -3,6 +3,7 @@ const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
 const { isMissing, requirePositiveAmount } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
+const { writeAudit } = require("../utils/audit");
 
 const createDeduction = async (req, res) => {
     try {
@@ -41,6 +42,14 @@ const createDeduction = async (req, res) => {
             amount: parsedAmount,
             remarks
         });
+        await writeAudit(
+            req,
+            "INVOICE_PAYMENT_DEDUCTION_CREATED",
+            "invoice_payment_deduction",
+            deductionId,
+            `${deduction_type}: ${parsedAmount}`,
+            { required: true }
+        );
 
         return res.status(201).json({
             success: true,

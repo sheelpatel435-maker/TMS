@@ -1,6 +1,5 @@
 const biltyModel = require("../models/biltyModel");
 const biltyCopySettingsModel = require("../models/biltyCopySettingsModel");
-const biltySequenceModel = require("../models/biltySequenceModel");
 const companyModel = require("../models/companyModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
@@ -208,40 +207,6 @@ const updateBiltyCopySettings = async (req, res) => {
     }
 };
 
-const getBiltySequence = async (req, res) => {
-    try {
-        const companyId = resolveCompanyId(req);
-        const sequence = await biltySequenceModel.getSequence(companyId);
-        return res.status(200).json({ success: true, sequence });
-    } catch (error) {
-        return sendError(res, error);
-    }
-};
-
-const updateBiltySequence = async (req, res) => {
-    try {
-        const companyId = resolveCompanyId(req);
-        const { prefix, next_number, pad_width } = req.body || {};
-        try {
-            const sequence = await biltySequenceModel.updateSequence(companyId, {
-                prefix,
-                next_number,
-                pad_width
-            });
-            await writeAudit(req, "BILTY_SEQUENCE_UPDATED", "bilty_sequences", companyId);
-            return res.status(200).json({
-                success: true,
-                message: "Bilty sequence updated",
-                sequence
-            });
-        } catch (err) {
-            throw new HttpError(400, err.message || "Invalid sequence settings");
-        }
-    } catch (error) {
-        return sendError(res, error);
-    }
-};
-
 const reserveBilty = async (req, res) => {
     try {
         const companyId = resolveCompanyId(req);
@@ -249,9 +214,20 @@ const reserveBilty = async (req, res) => {
         const biltyDate = resolveBiltyDate(req.body?.bilty_date);
 
         const { id, bilty_number } = await withTransaction(async (connection) => {
+            await biltyModel.lockNumberAllocation(companyId, connection);
             let number = !isMissing(manualNumber)
                 ? String(manualNumber).trim()
-                : await biltySequenceModel.allocateNextNumber(companyId, connection);
+                : (
+                    await biltyModel.getRandomAvailableNumbers(
+                        companyId,
+                        1,
+                        connection
+                    )
+                )[0];
+
+            if (!number) {
+                throw new HttpError(409, "No available random bilty numbers");
+            }
 
             const existing = await biltyModel.findByNumber(
                 companyId,
@@ -357,6 +333,7 @@ const reserveBiltyRange = async (req, res) => {
         const biltyDate = resolveBiltyDate(bilty_date);
 
         const result = await withTransaction(async (connection) => {
+            await biltyModel.lockNumberAllocation(companyId, connection);
             let numbers = [];
 
             if (!isMissing(count)) {
@@ -367,11 +344,14 @@ const reserveBiltyRange = async (req, res) => {
                 if (n > 200) {
                     throw new HttpError(400, "Reserve at most 200 bilty numbers at once");
                 }
-                numbers = await biltySequenceModel.allocateNextNumbers(
+                numbers = await biltyModel.getRandomAvailableNumbers(
                     companyId,
                     n,
                     connection
                 );
+                if (numbers.length !== n) {
+                    throw new HttpError(409, "Not enough available random bilty numbers");
+                }
             } else if (Array.isArray(bilty_numbers) && bilty_numbers.length) {
                 numbers = [
                     ...new Set(
@@ -466,9 +446,20 @@ const createBilty = async (req, res) => {
         delete body.copy_type;
 
         const id = await withTransaction(async (connection) => {
+            await biltyModel.lockNumberAllocation(companyId, connection);
             let number = !isMissing(bilty_number)
                 ? String(bilty_number).trim()
-                : await biltySequenceModel.allocateNextNumber(companyId, connection);
+                : (
+                    await biltyModel.getRandomAvailableNumbers(
+                        companyId,
+                        1,
+                        connection
+                    )
+                )[0];
+
+            if (!number) {
+                throw new HttpError(409, "No available random bilty numbers");
+            }
 
             const existing = await biltyModel.findByNumber(
                 companyId,
@@ -729,8 +720,6 @@ module.exports = {
     postBiltyPrint,
     getBiltyCopySettings,
     updateBiltyCopySettings,
-    getBiltySequence,
-    updateBiltySequence,
     reserveBilty,
     reserveBiltyRange,
     prepareNewBiltyForm,

@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const { randomInt } = require("node:crypto");
 const { paginatedSelect } = require("../utils/pagination");
 const { buildListWhere } = require("../utils/queryFilters");
 const { roundMoney } = require("../utils/validation");
@@ -81,6 +82,54 @@ const findByNumber = async (companyId, biltyNumber, executor = db) => {
     );
 
     return rows[0] || null;
+};
+
+const lockNumberAllocation = async (companyId, executor = db) => {
+    // Serialize number checks and inserts across concurrent bilty creation requests.
+    const [rows] = await executor.execute(
+        `SELECT id
+         FROM companies
+         WHERE id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [companyId]
+    );
+
+    if (!rows.length) {
+        throw new Error("Company not found while allocating a bilty number");
+    }
+};
+
+const getRandomAvailableNumbers = async (companyId, count, executor = db) => {
+    const [rows] = await executor.execute(
+        `SELECT bilty_number
+         FROM bilties
+         WHERE company_id = ?
+           AND bilty_number REGEXP '^[0-9]{5}$'`,
+        [companyId]
+    );
+    const occupied = new Set(rows.map((row) => String(row.bilty_number)));
+    const available = [];
+
+    for (let number = 1; number <= 99999; number += 1) {
+        const candidate = String(number).padStart(5, "0");
+        if (!occupied.has(candidate)) {
+            available.push(candidate);
+        }
+    }
+
+    const selected = [];
+    const selectionCount = Math.min(count, available.length);
+    for (let index = 0; index < selectionCount; index += 1) {
+        const randomIndex = randomInt(index, available.length);
+        [available[index], available[randomIndex]] = [
+            available[randomIndex],
+            available[index]
+        ];
+        selected.push(available[index]);
+    }
+
+    return selected;
 };
 
 const biltyInsertValues = (companyId, data) => [
@@ -310,6 +359,8 @@ module.exports = {
     getBiltyCharges,
     getBiltyWithCharges,
     findByNumber,
+    lockNumberAllocation,
+    getRandomAvailableNumbers,
     createBilty,
     replaceBiltyCharges,
     updateBilty,

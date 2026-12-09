@@ -1,4 +1,9 @@
 const invoiceModel = require("../models/invoiceModel");
+const invoiceDeliveryModel = require("../models/invoiceDeliveryModel");
+const clientModel = require("../models/clientModel");
+const companyModel = require("../models/companyModel");
+const { generateInvoicePdf } = require("../utils/invoicePdf");
+const { sendInvoiceEmail } = require("../utils/invoiceEmail");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
 const {
@@ -6,7 +11,8 @@ const {
     isValidAmount,
     roundMoney,
     toNumber,
-    assertDateOrder
+    assertDateOrder,
+    isoDate
 } = require("../utils/validation");
 const { assertOwned, resolveCompanyId } = require("../utils/companyScope");
 const { assertTransition, isAllowedStatus } = require("../utils/statusTransitions");
@@ -39,111 +45,350 @@ const buildTaxes = (taxes, subtotal, taxAmount) => {
     }];
 };
 
-const buildLineItem = async (item, companyId) => {
-    await assertOwned("trips", item.trip_id, companyId, "Trip");
-    await assertOwned("bilties", item.bilty_id, companyId, "Bilty");
+const normalizeLineAmount = (value, fieldName) => {
+    if (value === undefined || value === null || value === "") return 0;
+    if (!isValidAmount(value)) {
+        throw new HttpError(400, `${fieldName} must be a non-negative amount`);
+    }
+    return roundMoney(value);
+};
 
-    const freight = isValidAmount(item.freight ?? item.freight_amount)
-        ? toNumber(item.freight ?? item.freight_amount)
-        : 0;
-    const detention = isValidAmount(item.detention ?? item.detention_charges)
-        ? toNumber(item.detention ?? item.detention_charges)
-        : 0;
-    const hamali = isValidAmount(item.hamali ?? item.hamali_charges)
-        ? toNumber(item.hamali ?? item.hamali_charges)
-        : 0;
-    const otherCharges = isValidAmount(item.other_charges)
-        ? toNumber(item.other_charges)
-        : 0;
+const calculateTaxes = (body, subtotal, client, company) => {
+    if (Array.isArray(body.taxes) && body.taxes.length) {
+        const taxes = body.taxes.map((tax, index) => {
+            const taxType = String(tax.tax_type || "GST").trim().toUpperCase();
+            if (!["CGST", "SGST", "IGST", "GST"].includes(taxType)) {
+                throw new HttpError(
+                    400,
+                    `taxes[${index}].tax_type must be CGST, SGST, IGST or GST`
+                );
+            }
+            const rate = tax.tax_rate === undefined ? 0 : Number(tax.tax_rate);
+            if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+                throw new HttpError(400, `taxes[${index}].tax_rate must be between 0 and 100`);
+            }
+            const taxable = tax.taxable_amount === undefined
+                ? subtotal
+                : normalizeLineAmount(tax.taxable_amount, `taxes[${index}].taxable_amount`);
+            const amount = tax.tax_amount === undefined
+                ? roundMoney((taxable * rate) / 100)
+                : normalizeLineAmount(tax.tax_amount, `taxes[${index}].tax_amount`);
+            return {
+                tax_type: taxType,
+                tax_rate: roundMoney(rate),
+                taxable_amount: taxable,
+                tax_amount: amount
+            };
+        });
+        return {
+            taxes,
+            tax_amount: roundMoney(
+                taxes.reduce((sum, tax) => sum + Number(tax.tax_amount), 0)
+            )
+        };
+    }
+
+    if (body.tax_amount !== undefined && body.tax_amount !== null && body.tax_amount !== "") {
+        const taxAmount = normalizeLineAmount(body.tax_amount, "tax_amount");
+        return {
+            taxes: buildTaxes([], subtotal, taxAmount),
+            tax_amount: taxAmount
+        };
+    }
+
+    const preference = String(
+        body.tax_preference || client.tax_preference || "AUTO"
+    ).toUpperCase();
+    const allowedPreferences = new Set([
+        "AUTO",
+        "INTRA_STATE",
+        "INTER_STATE",
+        "EXEMPT"
+    ]);
+    if (!allowedPreferences.has(preference)) {
+        throw new HttpError(400, "Invalid tax_preference");
+    }
+    const rate = body.tax_rate === undefined
+        ? Number(client.tax_rate) || 0
+        : Number(body.tax_rate);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+        throw new HttpError(400, "tax_rate must be between 0 and 100");
+    }
+    if (preference === "EXEMPT" || rate === 0) {
+        return { taxes: [], tax_amount: 0 };
+    }
+
+    const interstate = preference === "INTER_STATE" ||
+        (preference === "AUTO" &&
+            String(company.state_code || "") !== String(client.state_code || ""));
+    if (
+        preference === "AUTO" &&
+        (!company.state_code || !client.state_code)
+    ) {
+        throw new HttpError(
+            400,
+            "Set company and client state codes before calculating GST automatically"
+        );
+    }
+    if (interstate) {
+        const taxAmount = roundMoney((subtotal * rate) / 100);
+        return {
+            taxes: [{
+                tax_type: "IGST",
+                tax_rate: roundMoney(rate),
+                taxable_amount: subtotal,
+                tax_amount: taxAmount
+            }],
+            tax_amount: taxAmount
+        };
+    }
+
+    const halfRate = roundMoney(rate / 2);
+    const halfTax = roundMoney((subtotal * rate) / 200);
+    const taxes = [
+        {
+            tax_type: "CGST",
+            tax_rate: halfRate,
+            taxable_amount: subtotal,
+            tax_amount: halfTax
+        },
+        {
+            tax_type: "SGST",
+            tax_rate: halfRate,
+            taxable_amount: subtotal,
+            tax_amount: halfTax
+        }
+    ];
+    return {
+        taxes,
+        tax_amount: roundMoney(taxes.reduce((sum, tax) => sum + tax.tax_amount, 0))
+    };
+};
+
+const addPaymentTerms = (invoiceDate, termsDays) => {
+    const days = Number(termsDays) || 0;
+    if (!days) return null;
+    const date = new Date(`${invoiceDate}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+};
+
+const resolvePaymentTermsDays = (client) => {
+    const configuredDays = Number(client.payment_terms_days) || 0;
+    if (configuredDays > 0) return configuredDays;
+    const match = String(client.payment_terms || "").match(/(?:net\s*)?(\d+)\s*days?/i);
+    return match ? Number(match[1]) : 0;
+};
+
+const buildLineItem = async (item, companyId, clientId, defaultHsnSac) => {
+    if (isMissing(item.trip_id) && isMissing(item.bilty_id)) {
+        throw new HttpError(400, "Each transport line must reference a trip or bilty");
+    }
+
+    const trip = await assertOwned("trips", item.trip_id, companyId, "Trip");
+    const bilty = await assertOwned("bilties", item.bilty_id, companyId, "Bilty");
+    if (
+        trip?.client_id &&
+        Number(trip.client_id) !== Number(clientId)
+    ) {
+        throw new HttpError(400, "Trip belongs to a different client");
+    }
+    if (
+        bilty?.client_id &&
+        Number(bilty.client_id) !== Number(clientId)
+    ) {
+        throw new HttpError(400, "Bilty belongs to a different client");
+    }
+
+    const freight = normalizeLineAmount(
+        item.freight ?? item.freight_amount,
+        "freight"
+    );
+    const detention = normalizeLineAmount(
+        item.detention ?? item.detention_charges,
+        "detention"
+    );
+    const hamali = normalizeLineAmount(
+        item.hamali ?? item.hamali_charges,
+        "hamali"
+    );
+    const otherCharges = normalizeLineAmount(item.other_charges, "other_charges");
+    const touchpointCharges = normalizeLineAmount(
+        item.touchpoint_charges,
+        "touchpoint_charges"
+    );
+    const dates = assertDateOrder(
+        item.reporting_date,
+        item.delivery_date,
+        "reporting_date",
+        "delivery_date"
+    );
+    const quantity = item.quantity === undefined || item.quantity === null || item.quantity === ""
+        ? null
+        : Number(item.quantity);
+    if (quantity !== null && (!Number.isFinite(quantity) || quantity < 0)) {
+        throw new HttpError(400, "quantity must be a non-negative number");
+    }
 
     return {
         trip_id: item.trip_id || null,
         bilty_id: item.bilty_id || null,
         description: item.description || null,
+        hsn_sac: item.hsn_sac || defaultHsnSac || "996791",
+        consignor_invoice_number: item.consignor_invoice_number || null,
+        consignor_invoice_date: isoDate(
+            item.consignor_invoice_date,
+            "consignor_invoice_date"
+        ),
+        consignor_name: item.consignor_name || null,
+        from_location: item.from_location || item.from || null,
+        destination: item.destination || item.to || null,
+        vehicle_type: item.vehicle_type || null,
+        vehicle_number: item.vehicle_number || item.vehicle_no || null,
+        gr_lr_number: item.gr_lr_number || item.bilty_number || null,
+        reporting_date: dates.start,
+        delivery_date: dates.end,
+        quantity,
         freight: roundMoney(freight),
         detention: roundMoney(detention),
         hamali: roundMoney(hamali),
         other_charges: roundMoney(otherCharges),
-        item_total: roundMoney(freight + detention + hamali + otherCharges)
+        touchpoint_charges: roundMoney(touchpointCharges),
+        item_total: roundMoney(
+            freight + detention + hamali + otherCharges + touchpointCharges
+        )
+    };
+};
+
+const buildInvoiceData = async (body, companyId, existing = null) => {
+    const clientId = body.client_id ?? existing?.client_id;
+    const invoiceDate = body.invoice_date ?? existing?.invoice_date;
+    if (isMissing(clientId) || isMissing(invoiceDate)) {
+        throw new HttpError(400, "client_id and invoice_date are required");
+    }
+
+    const client = await clientModel.getClientById(clientId, companyId);
+    if (!client) {
+        throw new HttpError(400, "Client not found for this company");
+    }
+    const company = await companyModel.getById(companyId);
+    if (!company) {
+        throw new HttpError(400, "Company not found");
+    }
+
+    const normalizedInvoiceDate = isoDate(invoiceDate, "invoice_date", false);
+    const defaultDueDate = addPaymentTerms(
+        normalizedInvoiceDate,
+        resolvePaymentTermsDays(client)
+    );
+    const requestedDueDate =
+        body.due_date !== undefined
+            ? body.due_date
+            : existing?.due_date || defaultDueDate;
+    const dates = assertDateOrder(
+        normalizedInvoiceDate,
+        requestedDueDate,
+        "invoice_date",
+        "due_date",
+        { startRequired: true }
+    );
+
+    const items = Array.isArray(body.items) ? body.items : [];
+    const lineItems = [];
+    for (const item of items) {
+        lineItems.push(
+            await buildLineItem(
+                item,
+                companyId,
+                client.id,
+                body.hsn_sac || client.hsn_sac
+            )
+        );
+    }
+    if (!lineItems.length) {
+        throw new HttpError(400, "At least one invoice line item is required");
+    }
+
+    const subtotal = roundMoney(
+        lineItems.reduce((sum, item) => sum + Number(item.item_total), 0)
+    );
+    const { taxes, tax_amount } = calculateTaxes(
+        body,
+        subtotal,
+        client,
+        company
+    );
+    const totalAmount = roundMoney(subtotal + tax_amount);
+    const totalQuantity = roundMoney(
+        lineItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+    );
+    const paymentTerms =
+        body.payment_terms !== undefined
+            ? String(body.payment_terms || "").trim() || null
+            : client.payment_terms || null;
+
+    return {
+        client_id: client.id,
+        invoice_date: dates.start,
+        due_date: dates.end,
+        taxable_amount: subtotal,
+        subtotal,
+        tax_amount,
+        total_amount: totalAmount,
+        deduction_amount: 0,
+        balance_amount: totalAmount,
+        total_quantity: totalQuantity,
+        supplier_legal_name: company.legal_name || company.name,
+        supplier_address: company.billing_address,
+        supplier_gstin: company.gstin,
+        supplier_state_code: company.state_code,
+        client_name: client.name,
+        client_billing_address: client.billing_address || client.address,
+        client_gstin: client.gst_number,
+        client_state_code: client.state_code,
+        service_description:
+            body.service_description ||
+            "Transportation of Goods by Road",
+        hsn_sac: body.hsn_sac || client.hsn_sac || "996791",
+        payment_terms: paymentTerms,
+        items: lineItems,
+        taxes
     };
 };
 
 const createInvoice = async (req, res) => {
     try {
         const companyId = resolveCompanyId(req);
-        const {
-            client_id,
-            invoice_number,
-            invoice_date,
-            due_date,
-            tax_amount,
-            deduction_amount,
-            items
-        } = req.body;
+        const invoiceNumber = String(req.body.invoice_number || "").trim();
 
-        if (isMissing(client_id) || isMissing(invoice_number) || isMissing(invoice_date)) {
+        if (isMissing(req.body.client_id) || !invoiceNumber || isMissing(req.body.invoice_date)) {
             throw new HttpError(400, "client_id, invoice_number and invoice_date are required");
         }
 
-        const dates = assertDateOrder(
-            invoice_date,
-            due_date,
-            "invoice_date",
-            "due_date",
-            { startRequired: true }
-        );
-
-        await assertOwned("clients", client_id, companyId, "Client");
-
         const existing = await invoiceModel.findByNumber(
             companyId,
-            invoice_number
+            invoiceNumber
         );
 
         if (existing) {
             throw new HttpError(409, "Invoice number already exists");
         }
 
-        const lineItems = [];
-
-        if (Array.isArray(items)) {
-            for (const item of items) {
-                lineItems.push(await buildLineItem(item, companyId));
-            }
-        }
-
-        if (!lineItems.length) {
-            throw new HttpError(400, "At least one invoice line item is required");
-        }
-
-        const subtotal = roundMoney(
-            lineItems.reduce((sum, item) => sum + Number(item.item_total), 0)
-        );
-        const taxAmount = isValidAmount(tax_amount) ? roundMoney(tax_amount) : 0;
-        const deductionAmount = isValidAmount(deduction_amount)
-            ? roundMoney(deduction_amount)
-            : 0;
-        const totalAmount = roundMoney(subtotal + taxAmount);
-        const balanceAmount = roundMoney(totalAmount - deductionAmount);
-        const taxes = buildTaxes(req.body.taxes, subtotal, taxAmount);
+        const invoiceData = await buildInvoiceData(req.body, companyId);
 
         const invoiceId = await invoiceModel.createInvoice({
+            ...invoiceData,
             company_id: companyId,
-            client_id,
-            invoice_number,
-            invoice_date: dates.start,
-            due_date: dates.end,
-            taxable_amount: subtotal,
-            subtotal,
-            tax_amount: taxAmount,
-            total_amount: totalAmount,
-            deduction_amount: deductionAmount,
-            balance_amount: balanceAmount < 0 ? 0 : balanceAmount,
-            items: lineItems,
-            taxes
+            invoice_number: invoiceNumber,
+            allow_rebilling: req.allowRebilling === true
         });
 
-        await writeAudit(req, "INVOICE_CREATED", "invoice", invoiceId);
+        await writeAudit(
+            req,
+            req.allowRebilling === true ? "INVOICE_REBILLED" : "INVOICE_CREATED",
+            "invoice",
+            invoiceId
+        );
 
         return res.status(201).json({
             success: true,
@@ -153,6 +398,11 @@ const createInvoice = async (req, res) => {
     } catch (error) {
         return sendError(res, error);
     }
+};
+
+const rebillInvoice = async (req, res) => {
+    req.allowRebilling = true;
+    return createInvoice(req, res);
 };
 
 const getInvoices = async (req, res) => {
@@ -207,64 +457,14 @@ const updateInvoice = async (req, res) => {
             throw new HttpError(400, "Only DRAFT invoices can be edited");
         }
 
-        const {
-            client_id,
-            invoice_date,
-            due_date,
-            tax_amount,
-            deduction_amount,
-            items
-        } = req.body;
-
-        if (isMissing(client_id) || isMissing(invoice_date)) {
-            throw new HttpError(400, "client_id and invoice_date are required");
-        }
-
-        const dates = assertDateOrder(
-            invoice_date,
-            due_date,
-            "invoice_date",
-            "due_date",
-            { startRequired: true }
+        const invoiceData = await buildInvoiceData(
+            req.body,
+            companyId,
+            invoice
         );
-
-        await assertOwned("clients", client_id, companyId, "Client");
-
-        const lineItems = [];
-
-        if (Array.isArray(items)) {
-            for (const item of items) {
-                lineItems.push(await buildLineItem(item, companyId));
-            }
-        }
-
-        if (!lineItems.length) {
-            throw new HttpError(400, "At least one invoice line item is required");
-        }
-
-        const subtotal = roundMoney(
-            lineItems.reduce((sum, item) => sum + Number(item.item_total), 0)
-        );
-        const taxAmount = isValidAmount(tax_amount) ? roundMoney(tax_amount) : 0;
-        const deductionAmount = isValidAmount(deduction_amount)
-            ? roundMoney(deduction_amount)
-            : 0;
-        const totalAmount = roundMoney(subtotal + taxAmount);
-        const balanceAmount = roundMoney(totalAmount - deductionAmount);
-        const taxes = buildTaxes(req.body.taxes, subtotal, taxAmount);
 
         const updated = await invoiceModel.updateInvoice(req.params.id, companyId, {
-            client_id,
-            invoice_date: dates.start,
-            due_date: dates.end,
-            taxable_amount: subtotal,
-            subtotal,
-            tax_amount: taxAmount,
-            total_amount: totalAmount,
-            deduction_amount: deductionAmount,
-            balance_amount: balanceAmount < 0 ? 0 : balanceAmount,
-            items: lineItems,
-            taxes
+            ...invoiceData
         });
 
         if (!updated) {
@@ -299,7 +499,12 @@ const deactivateInvoice = async (req, res) => {
         }
 
         assertTransition("invoice", invoice.status, "CANCELLED");
-        await invoiceModel.updateStatus(req.params.id, companyId, "CANCELLED");
+        await invoiceModel.updateStatus(
+            req.params.id,
+            companyId,
+            "CANCELLED",
+            req.user?.id || null
+        );
         await writeAudit(
             req,
             "INVOICE_CANCELLED",
@@ -324,6 +529,12 @@ const updateStatus = async (req, res) => {
         if (!isAllowedStatus("invoice", status)) {
             throw new HttpError(400, "Invalid invoice status");
         }
+        if (!["APPROVED", "CANCELLED"].includes(status)) {
+            throw new HttpError(
+                400,
+                "Only approval and cancellation are manual invoice status changes; email and payments update other statuses"
+            );
+        }
 
         const companyId = resolveCompanyId(req);
         const invoice = await invoiceModel.getInvoiceById(
@@ -340,7 +551,8 @@ const updateStatus = async (req, res) => {
         await invoiceModel.updateStatus(
             req.params.id,
             companyId,
-            status
+            status,
+            req.user?.id || null
         );
 
         await writeAudit(
@@ -383,12 +595,23 @@ const printInvoice = async (req, res) => {
                 (item) =>
                     `<tr>
                         <td>${escapeHtml(item.description || "-")}</td>
+                        <td>${escapeHtml(item.gr_lr_number || "-")}</td>
+                        <td>${escapeHtml(`${item.from_location || "-"} - ${item.destination || "-"}`)}</td>
+                        <td>${escapeHtml(`${item.vehicle_type || "-"} / ${item.vehicle_number || "-"}`)}</td>
+                        <td>${escapeHtml(item.quantity ?? "-")}</td>
                         <td>${escapeHtml(item.freight)}</td>
                         <td>${escapeHtml(item.detention)}</td>
                         <td>${escapeHtml(item.hamali)}</td>
                         <td>${escapeHtml(item.other_charges)}</td>
+                        <td>${escapeHtml(item.touchpoint_charges)}</td>
                         <td>${escapeHtml(item.item_total)}</td>
                     </tr>`
+            )
+            .join("");
+        const taxRows = (invoice.taxes || [])
+            .map(
+                (tax) =>
+                    `<p>${escapeHtml(tax.tax_type)} (${escapeHtml(tax.tax_rate)}%): ${escapeHtml(tax.tax_amount)}</p>`
             )
             .join("");
 
@@ -396,7 +619,7 @@ const printInvoice = async (req, res) => {
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Invoice ${invoice.invoice_number}</title>
+    <title>Invoice ${escapeHtml(invoice.invoice_number)}</title>
     <style>
         body { font-family: Arial, sans-serif; padding: 24px; color: #222; }
         h1 { margin-bottom: 4px; }
@@ -408,14 +631,24 @@ const printInvoice = async (req, res) => {
 <body>
     <h1>Invoice ${escapeHtml(invoice.invoice_number)}</h1>
     <p>Date: ${escapeHtml(invoice.invoice_date || "-")} | Due: ${escapeHtml(invoice.due_date || "-")} | Status: ${escapeHtml(invoice.status)}</p>
+    <h2>${escapeHtml(invoice.supplier_legal_name || "-")}</h2>
+    <p>${escapeHtml(invoice.supplier_address || "-")} | GSTIN: ${escapeHtml(invoice.supplier_gstin || "-")} | State: ${escapeHtml(invoice.supplier_state_code || "-")}</p>
+    <h3>Bill to: ${escapeHtml(invoice.client_name || "-")}</h3>
+    <p>${escapeHtml(invoice.client_billing_address || "-")} | GSTIN: ${escapeHtml(invoice.client_gstin || "-")} | State: ${escapeHtml(invoice.client_state_code || "-")}</p>
+    <p>Service: ${escapeHtml(invoice.service_description || "Transportation of Goods by Road")} | HSN/SAC: ${escapeHtml(invoice.hsn_sac || "996791")} | Quantity: ${escapeHtml(invoice.total_quantity || 0)}</p>
     <table>
         <thead>
             <tr>
                 <th>Description</th>
+                <th>GR/LR</th>
+                <th>From - Destination</th>
+                <th>Vehicle</th>
+                <th>Qty</th>
                 <th>Freight</th>
                 <th>Detention</th>
                 <th>Hamali</th>
                 <th>Other</th>
+                <th>Touch-point</th>
                 <th>Total</th>
             </tr>
         </thead>
@@ -423,8 +656,10 @@ const printInvoice = async (req, res) => {
     </table>
     <div class="totals">
         <p>Subtotal: ${escapeHtml(invoice.subtotal)}</p>
-        <p>Tax: ${escapeHtml(invoice.tax_amount)}</p>
+        ${taxRows || `<p>Tax: ${escapeHtml(invoice.tax_amount)}</p>`}
         <p>Total: ${escapeHtml(invoice.total_amount)}</p>
+        <p>Payment received: ${escapeHtml(invoice.cash_received || 0)}</p>
+        <p>TDS/other deductions: ${escapeHtml(invoice.payment_deductions || 0)}</p>
         <p>Balance: ${escapeHtml(invoice.balance_amount)}</p>
     </div>
     <script>window.onload = function () { window.print(); };</script>
@@ -438,12 +673,216 @@ const printInvoice = async (req, res) => {
     }
 };
 
+const getInvoicePdf = async (req, res) => {
+    try {
+        const companyId = resolveCompanyId(req);
+        const invoice = await invoiceModel.getInvoiceById(req.params.id, companyId);
+        if (!invoice) {
+            throw new HttpError(404, "Invoice not found");
+        }
+
+        let pdf;
+        try {
+            pdf = await generateInvoicePdf(invoice);
+        } catch (error) {
+            await invoiceDeliveryModel.createLog({
+                company_id: companyId,
+                invoice_id: invoice.id,
+                event_type: "PDF_GENERATED",
+                status: "FAILED",
+                details: "Invoice PDF generation failed",
+                created_by: req.user?.id
+            });
+            throw error;
+        }
+
+        await invoiceDeliveryModel.createLog({
+            company_id: companyId,
+            invoice_id: invoice.id,
+            event_type: "PDF_GENERATED",
+            status: "SUCCESS",
+            details: `Generated ${pdf.length} bytes`,
+            created_by: req.user?.id
+        });
+        await writeAudit(
+            req,
+            "INVOICE_PDF_GENERATED",
+            "invoice",
+            invoice.id,
+            undefined,
+            { required: true }
+        );
+
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader(
+            "Content-Disposition",
+            `inline; filename="invoice-${String(invoice.invoice_number).replace(/[^A-Za-z0-9._-]/g, "_")}.pdf"`
+        );
+        return res.status(200).send(pdf);
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
+const emailInvoice = async (req, res) => {
+    let invoice;
+    let companyId;
+    try {
+        companyId = resolveCompanyId(req);
+        invoice = await invoiceModel.getInvoiceById(req.params.id, companyId);
+        if (!invoice) {
+            throw new HttpError(404, "Invoice not found");
+        }
+        if (!["APPROVED", "SENT"].includes(invoice.status)) {
+            throw new HttpError(400, "Only approved invoices can be emailed");
+        }
+
+        const client = await clientModel.getClientById(invoice.client_id, companyId);
+        const recipients = [
+            ...new Set(
+                [
+                    client?.billing_email,
+                    ...(client?.email_recipients || [])
+                ]
+                    .map((email) => String(email || "").trim().toLowerCase())
+                    .filter(Boolean)
+            )
+        ];
+        if (!recipients.length) {
+            await invoiceDeliveryModel.createLog({
+                company_id: companyId,
+                invoice_id: invoice.id,
+                event_type: "EMAIL_FAILED",
+                recipients,
+                status: "FAILED",
+                details: "No invoice email recipients are configured for this client",
+                created_by: req.user?.id
+            });
+            throw new HttpError(400, "Add at least one invoice email recipient to the client");
+        }
+
+        let pdf;
+        try {
+            pdf = await generateInvoicePdf(invoice);
+        } catch (error) {
+            await invoiceDeliveryModel.createLog({
+                company_id: companyId,
+                invoice_id: invoice.id,
+                event_type: "PDF_GENERATED",
+                status: "FAILED",
+                details: "Invoice PDF generation failed during email delivery",
+                created_by: req.user?.id
+            });
+            await invoiceDeliveryModel.createLog({
+                company_id: companyId,
+                invoice_id: invoice.id,
+                event_type: "EMAIL_FAILED",
+                recipients,
+                status: "FAILED",
+                details: "Email was not sent because PDF generation failed",
+                created_by: req.user?.id
+            });
+            throw error;
+        }
+
+        await invoiceDeliveryModel.createLog({
+            company_id: companyId,
+            invoice_id: invoice.id,
+            event_type: "PDF_GENERATED",
+            status: "SUCCESS",
+            details: `Generated ${pdf.length} bytes for email`,
+            created_by: req.user?.id
+        });
+
+        let delivery;
+        try {
+            delivery = await sendInvoiceEmail({ invoice, recipients, pdf });
+        } catch (error) {
+            await invoiceDeliveryModel.createLog({
+                company_id: companyId,
+                invoice_id: invoice.id,
+                event_type: "EMAIL_FAILED",
+                recipients,
+                status: "FAILED",
+                details: `SMTP delivery failed (${error.code || error.name || "unknown"})`,
+                created_by: req.user?.id
+            });
+            throw new HttpError(502, "Invoice email delivery failed; check delivery logs");
+        }
+
+        if (!delivery.configured) {
+            await invoiceDeliveryModel.createLog({
+                company_id: companyId,
+                invoice_id: invoice.id,
+                event_type: "EMAIL_FAILED",
+                recipients,
+                status: "FAILED",
+                details: "SMTP is not configured",
+                created_by: req.user?.id
+            });
+            throw new HttpError(503, "Invoice email is unavailable until SMTP is configured");
+        }
+
+        await invoiceDeliveryModel.createLog({
+            company_id: companyId,
+            invoice_id: invoice.id,
+            event_type: "EMAIL_SENT",
+            recipients,
+            status: "SUCCESS",
+            details: delivery.messageId || "Email accepted by SMTP server",
+            created_by: req.user?.id
+        });
+        if (invoice.status === "APPROVED") {
+            await invoiceModel.updateStatus(
+                invoice.id,
+                companyId,
+                "SENT",
+                req.user?.id || null
+            );
+        }
+        await writeAudit(
+            req,
+            "INVOICE_EMAIL_SENT",
+            "invoice",
+            invoice.id,
+            recipients.join(", "),
+            { required: true }
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Invoice emailed successfully",
+            recipients
+        });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
+const getInvoiceDeliveryLogs = async (req, res) => {
+    try {
+        const companyId = resolveCompanyId(req);
+        const invoice = await invoiceModel.getInvoiceById(req.params.id, companyId);
+        if (!invoice) {
+            throw new HttpError(404, "Invoice not found");
+        }
+        const logs = await invoiceDeliveryModel.getLogs(companyId, invoice.id);
+        return res.status(200).json({ success: true, logs });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
 module.exports = {
     createInvoice,
+    rebillInvoice,
     getInvoices,
     getInvoiceById,
     updateInvoice,
     deactivateInvoice,
     updateStatus,
-    printInvoice
+    printInvoice,
+    getInvoicePdf,
+    emailInvoice,
+    getInvoiceDeliveryLogs
 };
