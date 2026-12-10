@@ -513,6 +513,26 @@ const ensureSchema = async () => {
         )
     `);
 
+    await db.query(`
+        CREATE TABLE IF NOT EXISTS vehicle_trip_assignment_history (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            company_id BIGINT UNSIGNED NOT NULL,
+            trip_id BIGINT UNSIGNED NOT NULL,
+            vehicle_id BIGINT UNSIGNED NOT NULL,
+            driver_id BIGINT UNSIGNED NOT NULL,
+            helper_id BIGINT UNSIGNED NULL,
+            trip_start_date DATETIME NULL,
+            trip_end_date DATETIME NULL,
+            completed_at DATETIME NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_vehicle_trip_assignment_company_trip (company_id, trip_id),
+            KEY idx_vehicle_trip_history_company_vehicle (company_id, vehicle_id, completed_at),
+            KEY idx_vehicle_trip_history_company_driver (company_id, driver_id, completed_at),
+            KEY idx_vehicle_trip_history_company_helper (company_id, helper_id, completed_at)
+        )
+    `);
+
     await addColumnIfMissing(
         "bilties",
         "goods_description",
