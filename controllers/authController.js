@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const db = require("../config/db");
 const userModel = require("../models/userModel");
+const companyModel = require("../models/companyModel");
 const refreshTokenModel = require("../models/refreshTokenModel");
 const revokedTokenModel = require("../models/revokedTokenModel");
 const otpSessionModel = require("../models/otpSessionModel");
@@ -118,7 +119,7 @@ const issueRefreshToken = async (user) => {
     return { token, expiresAt };
 };
 
-const publicUser = (user) => ({
+const publicUser = (user, companyName = null) => ({
     id: user.id,
     company_id:
         user.user_type === "SUPER_ADMIN"
@@ -128,8 +129,30 @@ const publicUser = (user) => ({
     name: user.name,
     mobile: user.mobile,
     email: user.email,
-    last_login_at: user.last_login_at || null
+    last_login_at: user.last_login_at || null,
+    company_name: companyName || user.company_name || null
 });
+
+const resolveCompanyNameForUser = async (user) => {
+    if (user?.company_name) {
+        return String(user.company_name).trim() || null;
+    }
+
+    const companyId =
+        user?.user_type === "SUPER_ADMIN"
+            ? resolveActiveCompanyId(user) || user?.company_id || null
+            : user?.company_id || null;
+
+    if (!companyId) {
+        return null;
+    }
+
+    const company = await companyModel.getById(companyId);
+    return company?.name || null;
+};
+
+const toPublicUser = async (user) =>
+    publicUser(user, await resolveCompanyNameForUser(user));
 
 const buildLoginResponse = async (user, message) => {
     const { token } = signAccessToken(user);
@@ -141,7 +164,7 @@ const buildLoginResponse = async (user, message) => {
         token,
         refresh_token: refresh.token,
         expires_in: ACCESS_TOKEN_EXPIRES_IN,
-        user: publicUser(user)
+        user: await toPublicUser(user)
     };
 };
 
@@ -529,7 +552,7 @@ const refresh = async (req, res) => {
             token,
             refresh_token: nextRefresh.token,
             expires_in: ACCESS_TOKEN_EXPIRES_IN,
-            user: publicUser(user)
+            user: await toPublicUser(user)
         });
     } catch (error) {
         return sendError(res, error);
@@ -566,6 +589,7 @@ const selectCompany = async (req, res) => {
         }
 
         user.active_company_id = rows[0].id;
+        user.company_name = rows[0].name;
 
         if (req.body?.refresh_token) {
             await refreshTokenModel.revokeByToken(req.body.refresh_token);
@@ -625,19 +649,19 @@ const profile = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            user: publicUser(user)
+            user: await toPublicUser(user)
         });
     } catch (error) {
         return sendError(res, error);
     }
 };
 
-const createSession = (user) => {
+const createSession = async (user) => {
     const { token } = signAccessToken(user);
 
     return {
         token,
-        user: publicUser(user)
+        user: await toPublicUser(user)
     };
 };
 
