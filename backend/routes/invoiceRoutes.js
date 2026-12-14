@@ -10,6 +10,11 @@ router.use(authMiddleware);
 router.post("/", requireModule("Invoices", "can_create"), controller.createInvoice);
 router.post("/rebill", requireModule("Invoices", "can_approve"), controller.rebillInvoice);
 router.get("/", requireModule("Invoices", "can_view"), controller.getInvoices);
+router.get(
+    "/eligible-lines",
+    requireModule("Invoices", "can_view"),
+    controller.getEligibleLines
+);
 router.get("/:id/delivery-logs", requireModule("Invoices", "can_view"), controller.getInvoiceDeliveryLogs);
 router.get("/:id/pdf", requireModule("Invoices", "can_view"), controller.getInvoicePdf);
 router.post("/:id/email", requireModule("Invoices", "can_approve"), controller.emailInvoice);

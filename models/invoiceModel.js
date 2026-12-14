@@ -507,12 +507,14 @@ const updateStatus = async (id, companyId, status, userId = null) => {
 
 const recalculateInvoiceBalance = async (connection, invoice) => {
     const [rows] = await connection.execute(
-        `SELECT COALESCE(SUM(gross_amount), 0) AS confirmed_amount
+        `SELECT COALESCE(SUM(gross_amount), 0) AS confirmed_amount,
+                COALESCE(SUM(deduction_amount), 0) AS confirmed_deductions
          FROM invoice_payments
          WHERE company_id = ? AND invoice_id = ? AND status = 'CONFIRMED'`,
         [invoice.company_id, invoice.id]
     );
     const confirmedAmount = roundMoney(rows[0]?.confirmed_amount || 0);
+    const confirmedDeductions = roundMoney(rows[0]?.confirmed_deductions || 0);
     const totalAmount = roundMoney(invoice.total_amount);
     const balanceAmount = Math.max(0, roundMoney(totalAmount - confirmedAmount));
 
@@ -527,12 +529,241 @@ const recalculateInvoiceBalance = async (connection, invoice) => {
 
     await connection.execute(
         `UPDATE invoices
-         SET balance_amount = ?, status = ?
+         SET balance_amount = ?,
+             deduction_amount = ?,
+             status = ?
          WHERE id = ? AND company_id = ?`,
-        [balanceAmount, status, invoice.id, invoice.company_id]
+        [
+            balanceAmount,
+            confirmedDeductions,
+            status,
+            invoice.id,
+            invoice.company_id
+        ]
     );
 
-    return { balance_amount: balanceAmount, status };
+    return {
+        balance_amount: balanceAmount,
+        deduction_amount: confirmedDeductions,
+        status
+    };
+};
+
+const ELIGIBLE_TRIP_STATUSES = Object.freeze([
+    "DELIVERED",
+    "FINAL_REPORT_SUBMITTED",
+    "VERIFIED",
+    "COMPLETED",
+    "CLOSED"
+]);
+
+/**
+ * Unbilled trip/bilty transport lines for a client (BRD: eligible → invoice).
+ */
+const getEligibleLines = async (companyId, clientId) => {
+    const statusPlaceholders = ELIGIBLE_TRIP_STATUSES.map(() => "?").join(", ");
+    const [withBilty] = await db.execute(
+        `SELECT t.id AS trip_id,
+                t.status AS trip_status,
+                t.source,
+                t.destination,
+                t.start_date,
+                t.end_date,
+                b.id AS bilty_id,
+                b.bilty_number,
+                b.status AS bilty_status,
+                b.consignor,
+                b.pickup_location,
+                b.drop_location,
+                b.weight_kg,
+                b.charged_weight_kg,
+                b.packages,
+                v.registration_no AS vehicle_number,
+                vt.name AS vehicle_type
+         FROM trips t
+         INNER JOIN trip_bilties tb
+           ON tb.company_id = t.company_id
+          AND tb.trip_id = t.id
+          AND tb.status = 1
+         INNER JOIN bilties b
+           ON b.company_id = tb.company_id
+          AND b.id = tb.bilty_id
+         LEFT JOIN vehicles v
+           ON v.company_id = t.company_id
+          AND v.id = t.vehicle_id
+         LEFT JOIN vehicle_types vt
+           ON vt.company_id = v.company_id
+          AND vt.id = v.vehicle_type_id
+         WHERE t.company_id = ?
+           AND t.client_id = ?
+           AND t.status IN (${statusPlaceholders})
+           AND NOT EXISTS (
+             SELECT 1
+             FROM invoice_items ii
+             INNER JOIN invoices i
+               ON i.id = ii.invoice_id AND i.company_id = ii.company_id
+             WHERE ii.company_id = t.company_id
+               AND ii.bilty_id = b.id
+               AND i.status <> 'CANCELLED'
+           )
+         ORDER BY t.id DESC, tb.sort_order ASC, b.id ASC`,
+        [companyId, clientId, ...ELIGIBLE_TRIP_STATUSES]
+    );
+
+    const [tripOnly] = await db.execute(
+        `SELECT t.id AS trip_id,
+                t.status AS trip_status,
+                t.source,
+                t.destination,
+                t.start_date,
+                t.end_date,
+                NULL AS bilty_id,
+                NULL AS bilty_number,
+                NULL AS bilty_status,
+                NULL AS consignor,
+                NULL AS pickup_location,
+                NULL AS drop_location,
+                NULL AS weight_kg,
+                NULL AS charged_weight_kg,
+                NULL AS packages,
+                v.registration_no AS vehicle_number,
+                vt.name AS vehicle_type
+         FROM trips t
+         LEFT JOIN vehicles v
+           ON v.company_id = t.company_id
+          AND v.id = t.vehicle_id
+         LEFT JOIN vehicle_types vt
+           ON vt.company_id = v.company_id
+          AND vt.id = v.vehicle_type_id
+         WHERE t.company_id = ?
+           AND t.client_id = ?
+           AND t.status IN (${statusPlaceholders})
+           AND NOT EXISTS (
+             SELECT 1 FROM trip_bilties tb
+             WHERE tb.company_id = t.company_id
+               AND tb.trip_id = t.id
+               AND tb.status = 1
+           )
+           AND t.bilty_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1
+             FROM invoice_items ii
+             INNER JOIN invoices i
+               ON i.id = ii.invoice_id AND i.company_id = ii.company_id
+             WHERE ii.company_id = t.company_id
+               AND ii.trip_id = t.id
+               AND ii.bilty_id IS NULL
+               AND i.status <> 'CANCELLED'
+           )
+         ORDER BY t.id DESC`,
+        [companyId, clientId, ...ELIGIBLE_TRIP_STATUSES]
+    );
+
+    const [legacyBilty] = await db.execute(
+        `SELECT t.id AS trip_id,
+                t.status AS trip_status,
+                t.source,
+                t.destination,
+                t.start_date,
+                t.end_date,
+                b.id AS bilty_id,
+                b.bilty_number,
+                b.status AS bilty_status,
+                b.consignor,
+                b.pickup_location,
+                b.drop_location,
+                b.weight_kg,
+                b.charged_weight_kg,
+                b.packages,
+                v.registration_no AS vehicle_number,
+                vt.name AS vehicle_type
+         FROM trips t
+         INNER JOIN bilties b
+           ON b.company_id = t.company_id
+          AND b.id = t.bilty_id
+         LEFT JOIN vehicles v
+           ON v.company_id = t.company_id
+          AND v.id = t.vehicle_id
+         LEFT JOIN vehicle_types vt
+           ON vt.company_id = v.company_id
+          AND vt.id = v.vehicle_type_id
+         WHERE t.company_id = ?
+           AND t.client_id = ?
+           AND t.status IN (${statusPlaceholders})
+           AND t.bilty_id IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM trip_bilties tb
+             WHERE tb.company_id = t.company_id
+               AND tb.trip_id = t.id
+               AND tb.status = 1
+           )
+           AND NOT EXISTS (
+             SELECT 1
+             FROM invoice_items ii
+             INNER JOIN invoices i
+               ON i.id = ii.invoice_id AND i.company_id = ii.company_id
+             WHERE ii.company_id = t.company_id
+               AND ii.bilty_id = b.id
+               AND i.status <> 'CANCELLED'
+           )
+         ORDER BY t.id DESC`,
+        [companyId, clientId, ...ELIGIBLE_TRIP_STATUSES]
+    );
+
+    const lines = [...withBilty, ...legacyBilty, ...tripOnly].map((row) => ({
+        trip_id: row.trip_id,
+        bilty_id: row.bilty_id,
+        trip_status: row.trip_status,
+        bilty_status: row.bilty_status,
+        bilty_number: row.bilty_number,
+        consignor_name: row.consignor || null,
+        from_location: row.pickup_location || row.source || null,
+        destination: row.drop_location || row.destination || null,
+        vehicle_type: row.vehicle_type || null,
+        vehicle_number: row.vehicle_number || null,
+        gr_lr_number: row.bilty_number || null,
+        reporting_date: row.start_date
+            ? String(row.start_date).slice(0, 10)
+            : null,
+        delivery_date: row.end_date ? String(row.end_date).slice(0, 10) : null,
+        quantity:
+            row.charged_weight_kg != null
+                ? Number(row.charged_weight_kg)
+                : row.weight_kg != null
+                    ? Number(row.weight_kg)
+                    : row.packages != null
+                        ? Number(row.packages)
+                        : null,
+        suggested_item: {
+            trip_id: row.trip_id,
+            bilty_id: row.bilty_id,
+            consignor_name: row.consignor || null,
+            from_location: row.pickup_location || row.source || null,
+            destination: row.drop_location || row.destination || null,
+            vehicle_type: row.vehicle_type || null,
+            vehicle_number: row.vehicle_number || null,
+            gr_lr_number: row.bilty_number || null,
+            reporting_date: row.start_date
+                ? String(row.start_date).slice(0, 10)
+                : null,
+            delivery_date: row.end_date
+                ? String(row.end_date).slice(0, 10)
+                : null,
+            quantity:
+                row.charged_weight_kg != null
+                    ? Number(row.charged_weight_kg)
+                    : row.weight_kg != null
+                        ? Number(row.weight_kg)
+                        : null,
+            freight: 0,
+            detention: 0,
+            hamali: 0,
+            other_charges: 0,
+            touchpoint_charges: 0
+        }
+    }));
+
+    return lines;
 };
 
 module.exports = {
@@ -542,5 +773,7 @@ module.exports = {
     findByNumber,
     updateInvoice,
     updateStatus,
-    recalculateInvoiceBalance
+    recalculateInvoiceBalance,
+    getEligibleLines,
+    ELIGIBLE_TRIP_STATUSES
 };

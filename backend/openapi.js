@@ -990,12 +990,36 @@ spec.paths["/api/invoices/{id}"] = itemOps("Invoices", "invoice", {
     items: [{ description: "Freight", freight: 1000 }]
 });
 spec.paths["/api/invoices/{id}/print"] = {
-    get: secured("Invoices", "Printable HTML invoice", { parameters: [idParam] })
+    get: secured(
+        "Invoices",
+        "Printable HTML invoice (APPROVED/SENT/PARTIAL/PAID only)",
+        { parameters: [idParam] }
+    )
+};
+spec.paths["/api/invoices/eligible-lines"] = {
+    get: secured(
+        "Invoices",
+        "List unbilled eligible trip/bilty transport lines for a client (DELIVERED+). Use suggested_item when creating an invoice draft.",
+        {
+            parameters: [
+                {
+                    name: "client_id",
+                    in: "query",
+                    required: true,
+                    schema: { type: "integer" }
+                }
+            ]
+        }
+    )
 };
 spec.paths["/api/invoices/{id}/pdf"] = {
-    get: secured("Invoices", "Generate and log a PDF copy of an invoice", {
-        parameters: [idParam]
-    })
+    get: secured(
+        "Invoices",
+        "Generate and log a PDF copy of an approved invoice (APPROVED/SENT/PARTIAL/PAID only)",
+        {
+            parameters: [idParam]
+        }
+    )
 };
 spec.paths["/api/invoices/{id}/email"] = {
     post: secured(

@@ -180,6 +180,33 @@ const resolvePaymentTermsDays = (client) => {
     return match ? Number(match[1]) : 0;
 };
 
+const firstFilled = (...values) => {
+    for (const value of values) {
+        if (value !== undefined && value !== null && value !== "") {
+            return value;
+        }
+    }
+    return null;
+};
+
+const loadVehicleContext = async (companyId, vehicleId) => {
+    if (!vehicleId) return { vehicle_number: null, vehicle_type: null };
+    const db = require("../config/db");
+    const [rows] = await db.execute(
+        `SELECT v.registration_no, vt.name AS vehicle_type
+         FROM vehicles v
+         LEFT JOIN vehicle_types vt
+           ON vt.company_id = v.company_id AND vt.id = v.vehicle_type_id
+         WHERE v.id = ? AND v.company_id = ?
+         LIMIT 1`,
+        [vehicleId, companyId]
+    );
+    return {
+        vehicle_number: rows[0]?.registration_no || null,
+        vehicle_type: rows[0]?.vehicle_type || null
+    };
+};
+
 const buildLineItem = async (item, companyId, clientId, defaultHsnSac) => {
     if (isMissing(item.trip_id) && isMissing(item.bilty_id)) {
         throw new HttpError(400, "Each transport line must reference a trip or bilty");
@@ -199,6 +226,17 @@ const buildLineItem = async (item, companyId, clientId, defaultHsnSac) => {
     ) {
         throw new HttpError(400, "Bilty belongs to a different client");
     }
+    if (
+        trip &&
+        !invoiceModel.ELIGIBLE_TRIP_STATUSES.includes(trip.status)
+    ) {
+        throw new HttpError(
+            400,
+            `Trip must be ${invoiceModel.ELIGIBLE_TRIP_STATUSES.join("/")} before invoicing (got ${trip.status})`
+        );
+    }
+
+    const vehicleCtx = await loadVehicleContext(companyId, trip?.vehicle_id);
 
     const freight = normalizeLineAmount(
         item.freight ?? item.freight_amount,
@@ -217,15 +255,34 @@ const buildLineItem = async (item, companyId, clientId, defaultHsnSac) => {
         item.touchpoint_charges,
         "touchpoint_charges"
     );
-    const dates = assertDateOrder(
+
+    const reportingDate = firstFilled(
         item.reporting_date,
+        trip?.start_date ? String(trip.start_date).slice(0, 10) : null
+    );
+    const deliveryDate = firstFilled(
         item.delivery_date,
+        trip?.end_date ? String(trip.end_date).slice(0, 10) : null
+    );
+    const dates = assertDateOrder(
+        reportingDate,
+        deliveryDate,
         "reporting_date",
         "delivery_date"
     );
-    const quantity = item.quantity === undefined || item.quantity === null || item.quantity === ""
-        ? null
-        : Number(item.quantity);
+
+    let quantity =
+        item.quantity === undefined || item.quantity === null || item.quantity === ""
+            ? null
+            : Number(item.quantity);
+    if (quantity === null && bilty) {
+        const fromBilty = firstFilled(
+            bilty.charged_weight_kg,
+            bilty.weight_kg,
+            bilty.packages
+        );
+        quantity = fromBilty == null ? null : Number(fromBilty);
+    }
     if (quantity !== null && (!Number.isFinite(quantity) || quantity < 0)) {
         throw new HttpError(400, "quantity must be a non-negative number");
     }
@@ -240,12 +297,30 @@ const buildLineItem = async (item, companyId, clientId, defaultHsnSac) => {
             item.consignor_invoice_date,
             "consignor_invoice_date"
         ),
-        consignor_name: item.consignor_name || null,
-        from_location: item.from_location || item.from || null,
-        destination: item.destination || item.to || null,
-        vehicle_type: item.vehicle_type || null,
-        vehicle_number: item.vehicle_number || item.vehicle_no || null,
-        gr_lr_number: item.gr_lr_number || item.bilty_number || null,
+        consignor_name: firstFilled(item.consignor_name, bilty?.consignor),
+        from_location: firstFilled(
+            item.from_location,
+            item.from,
+            bilty?.pickup_location,
+            trip?.source
+        ),
+        destination: firstFilled(
+            item.destination,
+            item.to,
+            bilty?.drop_location,
+            trip?.destination
+        ),
+        vehicle_type: firstFilled(item.vehicle_type, vehicleCtx.vehicle_type),
+        vehicle_number: firstFilled(
+            item.vehicle_number,
+            item.vehicle_no,
+            vehicleCtx.vehicle_number
+        ),
+        gr_lr_number: firstFilled(
+            item.gr_lr_number,
+            item.bilty_number,
+            bilty?.bilty_number
+        ),
         reporting_date: dates.start,
         delivery_date: dates.end,
         quantity,
@@ -579,6 +654,13 @@ const escapeHtml = (value) =>
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
 
+const PDF_ALLOWED_STATUSES = new Set([
+    "APPROVED",
+    "SENT",
+    "PARTIAL",
+    "PAID"
+]);
+
 const printInvoice = async (req, res) => {
     try {
         const invoice = await invoiceModel.getInvoiceById(
@@ -588,6 +670,12 @@ const printInvoice = async (req, res) => {
 
         if (!invoice) {
             throw new HttpError(404, "Invoice not found");
+        }
+        if (!PDF_ALLOWED_STATUSES.has(invoice.status)) {
+            throw new HttpError(
+                400,
+                "Approve the invoice before printing (DRAFT/CANCELLED not allowed)"
+            );
         }
 
         const itemRows = (invoice.items || [])
@@ -673,12 +761,38 @@ const printInvoice = async (req, res) => {
     }
 };
 
+const getEligibleLines = async (req, res) => {
+    try {
+        const companyId = resolveCompanyId(req);
+        const clientId = Number(req.query.client_id);
+        if (!Number.isInteger(clientId) || clientId < 1) {
+            throw new HttpError(400, "client_id query param is required");
+        }
+        await assertOwned("clients", clientId, companyId, "Client");
+        const lines = await invoiceModel.getEligibleLines(companyId, clientId);
+        return res.status(200).json({
+            success: true,
+            client_id: clientId,
+            eligible_statuses: invoiceModel.ELIGIBLE_TRIP_STATUSES,
+            lines
+        });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
 const getInvoicePdf = async (req, res) => {
     try {
         const companyId = resolveCompanyId(req);
         const invoice = await invoiceModel.getInvoiceById(req.params.id, companyId);
         if (!invoice) {
             throw new HttpError(404, "Invoice not found");
+        }
+        if (!PDF_ALLOWED_STATUSES.has(invoice.status)) {
+            throw new HttpError(
+                400,
+                "Approve the invoice before generating PDF (DRAFT/CANCELLED not allowed)"
+            );
         }
 
         let pdf;
@@ -798,16 +912,33 @@ const emailInvoice = async (req, res) => {
         try {
             delivery = await sendInvoiceEmail({ invoice, recipients, pdf });
         } catch (error) {
+            const smtpDetails =
+                error.smtpDetails ||
+                error.response ||
+                error.message ||
+                error.code ||
+                "unknown";
             await invoiceDeliveryModel.createLog({
                 company_id: companyId,
                 invoice_id: invoice.id,
                 event_type: "EMAIL_FAILED",
                 recipients,
                 status: "FAILED",
-                details: `SMTP delivery failed (${error.code || error.name || "unknown"})`,
+                details: `SMTP delivery failed: ${String(smtpDetails)
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 500)}`,
                 created_by: req.user?.id
             });
-            throw new HttpError(502, "Invoice email delivery failed; check delivery logs");
+            // EAUTH = Gmail rejected login (app password / account block)
+            const hint =
+                error.code === "EAUTH"
+                    ? " Gmail login rejected — use a valid App Password and allow the account."
+                    : "";
+            throw new HttpError(
+                502,
+                `Invoice email delivery failed; check delivery logs.${hint}`
+            );
         }
 
         if (!delivery.configured) {
@@ -877,6 +1008,7 @@ module.exports = {
     createInvoice,
     rebillInvoice,
     getInvoices,
+    getEligibleLines,
     getInvoiceById,
     updateInvoice,
     deactivateInvoice,
