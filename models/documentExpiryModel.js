@@ -44,6 +44,79 @@ const getExpiringDocuments = async (companyId, days = 30, pagination = { page: 1
     };
 };
 
+/**
+ * Driver/Helper scoped expiry: own documents + assigned vehicle documents.
+ */
+const getMyExpiringDocuments = async ({
+    companyId,
+    role,
+    staffId,
+    vehicleId = null,
+    days = 30
+}) => {
+    const horizon = days === undefined || days === null ? 30 : Number(days);
+    const parts = [];
+    const params = [];
+
+    if (role === "DRIVER") {
+        parts.push(`
+            SELECT 'driver' AS source, id, company_id, driver_id AS owner_id,
+                   document_type, document_number, document_url, expiry_date,
+                   DATEDIFF(expiry_date, CURDATE()) AS days_left
+            FROM driver_documents
+            WHERE company_id = ? AND driver_id = ? AND status = 1
+              AND expiry_date IS NOT NULL
+              AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
+        `);
+        params.push(companyId, staffId, horizon);
+    } else if (role === "HELPER") {
+        parts.push(`
+            SELECT 'helper' AS source, id, company_id, helper_id AS owner_id,
+                   document_type, document_number, document_url, expiry_date,
+                   DATEDIFF(expiry_date, CURDATE()) AS days_left
+            FROM helper_documents
+            WHERE company_id = ? AND helper_id = ? AND status = 1
+              AND expiry_date IS NOT NULL
+              AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
+        `);
+        params.push(companyId, staffId, horizon);
+    }
+
+    if (vehicleId) {
+        parts.push(`
+            SELECT 'vehicle' AS source, id, company_id, vehicle_id AS owner_id,
+                   document_type, document_number, document_url, expiry_date,
+                   DATEDIFF(expiry_date, CURDATE()) AS days_left
+            FROM vehicle_documents
+            WHERE company_id = ? AND vehicle_id = ? AND status = 1
+              AND expiry_date IS NOT NULL
+              AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
+        `);
+        params.push(companyId, vehicleId, horizon);
+    }
+
+    if (!parts.length) {
+        return [];
+    }
+
+    const [rows] = await db.execute(
+        `${parts.join(" UNION ALL ")}
+         ORDER BY expiry_date ASC, source ASC, id ASC`,
+        params
+    );
+
+    return rows.map((row) => {
+        const daysLeft = Number(row.days_left);
+        return {
+            ...row,
+            days_left: daysLeft,
+            expired: daysLeft < 0,
+            urgency: daysLeft < 0 ? "expired" : daysLeft <= 7 ? "critical" : "warning"
+        };
+    });
+};
+
 module.exports = {
-    getExpiringDocuments
+    getExpiringDocuments,
+    getMyExpiringDocuments
 };

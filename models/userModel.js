@@ -9,7 +9,7 @@ const USER_COLUMNS = `id, company_id, user_type, name, mobile, email, status,
 
 const AUTH_SELECT = `SELECT u.id, u.company_id, u.user_type, u.name, u.mobile, u.email,
                 u.password_hash, u.status, u.token_version, u.last_login_at,
-                u.mobile_verified_at, c.status AS company_status
+                u.mobile_verified_at, c.status AS company_status, c.name AS company_name
          FROM users u
          LEFT JOIN companies c ON c.id = u.company_id`;
 

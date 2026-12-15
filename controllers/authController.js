@@ -128,6 +128,7 @@ const publicUser = (user) => ({
     name: user.name,
     mobile: user.mobile,
     email: user.email,
+    company_name: user.company_name || null,
     last_login_at: user.last_login_at || null
 });
 

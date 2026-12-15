@@ -21,6 +21,11 @@ router.put(
     upload.single("file"),
     controller.updateDriverDocument
 );
+router.patch(
+    "/:id/verification",
+    requireModule("Drivers", "can_update"),
+    controller.verifyDriverDocument
+);
 router.delete(
     "/:id",
     requireModule("Drivers", "can_delete"),

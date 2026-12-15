@@ -74,7 +74,10 @@ const createHelperDocument = async (req, res) => {
             req.body.document_url = publicFileUrl(req.file.filename);
         }
 
-        const payload = withValidatedDates(req.body);
+        const payload = withValidatedDates({
+            ...req.body,
+            verification_status: req.body.verification_status || "VERIFIED"
+        });
         const id = await helperDocumentModel.createHelperDocument(
             companyId,
             helperId,
@@ -86,6 +89,49 @@ const createHelperDocument = async (req, res) => {
             success: true,
             message: "Helper document created successfully",
             id
+        });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
+const verifyHelperDocument = async (req, res) => {
+    try {
+        const companyId = resolveCompanyId(req);
+        const existing = await helperDocumentModel.getHelperDocumentById(
+            req.params.id,
+            companyId
+        );
+        if (!existing) {
+            throw new HttpError(404, "Helper document not found");
+        }
+
+        const verificationStatus = String(req.body.verification_status || "")
+            .trim()
+            .toUpperCase();
+        if (!["PENDING", "VERIFIED", "REJECTED"].includes(verificationStatus)) {
+            throw new HttpError(
+                400,
+                "verification_status must be PENDING, VERIFIED, or REJECTED"
+            );
+        }
+
+        await helperDocumentModel.updateVerificationStatus(
+            req.params.id,
+            companyId,
+            verificationStatus
+        );
+        await writeAudit(
+            req,
+            `HELPER_DOCUMENT_${verificationStatus}`,
+            "helper_document",
+            req.params.id
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: `Helper document ${verificationStatus.toLowerCase()}`,
+            verification_status: verificationStatus
         });
     } catch (error) {
         return sendError(res, error);
@@ -158,5 +204,6 @@ module.exports = {
     getHelperDocuments,
     createHelperDocument,
     updateHelperDocument,
+    verifyHelperDocument,
     deactivateHelperDocument
 };

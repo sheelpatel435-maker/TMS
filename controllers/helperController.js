@@ -133,16 +133,17 @@ const createHelper = async (req, res) => {
 
         await writeAudit(req, "HELPER_CREATED", "helper", id);
 
-        // Admin-created docs are trusted — no separate verification step
+        // Admin-created docs are trusted (VERIFIED). Prefer multipart upload from Desk UI.
         if (!isMissing(document_type) || !isMissing(document_number)) {
             const dates = validateDocumentDates(issue_date, expiry_date);
             await helperDocumentModel.createHelperDocument(companyId, id, {
-                document_type: document_type || "ID_PROOF",
+                document_type: document_type || "AADHAAR",
                 document_number: document_number || null,
                 document_url: document_url || null,
                 issue_date: dates.issue_date,
                 expiry_date: dates.expiry_date,
-                status: 1
+                status: 1,
+                verification_status: "VERIFIED"
             });
         }
 

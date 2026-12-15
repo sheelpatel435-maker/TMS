@@ -100,6 +100,8 @@ export const endpoints = {
     api("/api/auth/select-company", { method: "POST", body }),
   // BRD §17 mobile
   mobileMe: () => api("/api/mobile/me"),
+  mobileExpiringDocuments: (days = 30) =>
+    api(`/api/mobile/documents/expiring?days=${encodeURIComponent(days)}`),
   mobileVehicle: () => api("/api/mobile/vehicle"),
   mobileVehicleDocuments: () => api("/api/mobile/vehicle/documents?limit=50"),
   mobileTrips: (scope = "all") =>
