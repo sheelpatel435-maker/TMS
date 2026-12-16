@@ -118,12 +118,16 @@ const createDriver = async (req, res) => {
 
         await writeAudit(req, "DRIVER_CREATED", "driver", id);
 
-        // Admin-created docs are trusted — no separate verification step
+        // Admin-created LICENSE is trusted (VERIFIED). File can be attached via document API.
         if (!isMissing(license_number)) {
             await driverDocumentModel.createDriverDocument(companyId, id, {
                 document_type: "LICENSE",
                 document_number: license_number,
-                status: 1
+                issue_date: req.body.license_issue_date || null,
+                expiry_date: req.body.license_expiry_date || null,
+                document_url: req.body.license_document_url || null,
+                status: 1,
+                verification_status: "VERIFIED"
             });
         }
 

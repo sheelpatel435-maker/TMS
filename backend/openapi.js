@@ -744,6 +744,15 @@ spec.paths["/api/driver-documents"] = {
 spec.paths["/api/driver-documents/{id}"] = itemOps("Drivers", "driver document", {
     document_type: "LICENSE"
 });
+spec.paths["/api/driver-documents/{id}/verification"] = {
+    patch: secured("Drivers", "Verify or reject a driver document", {
+        parameters: [idParam],
+        requestBody: jsonBody(
+            { verification_status: "VERIFIED" },
+            ["verification_status"]
+        )
+    })
+};
 
 spec.paths["/api/helper-documents"] = {
     get: secured("Helpers", "List helper documents", { parameters: listParams }),
@@ -771,6 +780,15 @@ spec.paths["/api/helper-documents"] = {
 spec.paths["/api/helper-documents/{id}"] = itemOps("Helpers", "helper document", {
     document_type: "ID"
 });
+spec.paths["/api/helper-documents/{id}/verification"] = {
+    patch: secured("Helpers", "Verify or reject a helper document", {
+        parameters: [idParam],
+        requestBody: jsonBody(
+            { verification_status: "VERIFIED" },
+            ["verification_status"]
+        )
+    })
+};
 
 spec.paths["/api/vehicle-assignments"] = crud(
     "Vehicles",
@@ -1024,7 +1042,7 @@ spec.paths["/api/invoices/{id}/pdf"] = {
 spec.paths["/api/invoices/{id}/email"] = {
     post: secured(
         "Invoices",
-        "Email an approved invoice PDF to the client's billing email and configured recipients; delivery attempts are logged."
+        "Email an approved invoice PDF via ZeptoMail to the client's billing email and configured recipients; delivery attempts are logged."
     )
 };
 spec.paths["/api/invoices/{id}/delivery-logs"] = {
@@ -1089,6 +1107,21 @@ spec.paths["/api/invoice-payment-deductions/{id}"] = {
 // BRD §17 — Driver/Helper mobile (user_type DRIVER|HELPER only)
 spec.paths["/api/mobile/me"] = {
     get: secured("Mobile", "Driver/Helper profile + own documents + assigned vehicle")
+};
+spec.paths["/api/mobile/documents/expiring"] = {
+    get: secured(
+        "Mobile",
+        "Own + assigned-vehicle documents expiring within N days (default 30). Includes urgency flags for Field alerts.",
+        {
+            parameters: [
+                {
+                    name: "days",
+                    in: "query",
+                    schema: { type: "integer", default: 30, minimum: 0, maximum: 365 }
+                }
+            ]
+        }
+    )
 };
 spec.paths["/api/mobile/vehicle"] = {
     get: secured("Mobile", "Currently assigned vehicle")

@@ -10,6 +10,7 @@ const driverDocumentModel = require("../models/driverDocumentModel");
 const helperDocumentModel = require("../models/helperDocumentModel");
 const vehicleModel = require("../models/vehicleModel");
 const vehicleDocumentModel = require("../models/vehicleDocumentModel");
+const documentExpiryModel = require("../models/documentExpiryModel");
 const biltyModel = require("../models/biltyModel");
 const { parsePagination } = require("../utils/pagination");
 const { sendError, HttpError } = require("../utils/httpError");
@@ -140,6 +141,35 @@ const getMyProfile = async (req, res) => {
                       assignment_end_date: vehicle.assignment_end_date || null
                   }
                 : null
+        });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
+/** Own + assigned-vehicle documents expiring within `days` (default 30). */
+const getMyExpiringDocuments = async (req, res) => {
+    try {
+        const staff = await resolveStaffProfile(req.user);
+        const days = req.query.days === undefined ? 30 : Number(req.query.days);
+        if (!Number.isInteger(days) || days < 0 || days > 365) {
+            throw new HttpError(400, "days must be an integer between 0 and 365");
+        }
+
+        const vehicle = await vehicleModel.getMyAssignedVehicle(req.user);
+        const documents = await documentExpiryModel.getMyExpiringDocuments({
+            companyId: req.user.company_id,
+            role: staff.role,
+            staffId: staff.profile.id,
+            vehicleId: vehicle?.id || null,
+            days
+        });
+
+        return res.status(200).json({
+            success: true,
+            days,
+            count: documents.length,
+            documents
         });
     } catch (error) {
         return sendError(res, error);
@@ -461,6 +491,7 @@ const submitMyExpense = async (req, res) => {
 
 module.exports = {
     getMyProfile,
+    getMyExpiringDocuments,
     getMyVehicle,
     getMyVehicleDocuments,
     getMyTrips,

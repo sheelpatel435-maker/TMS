@@ -21,6 +21,11 @@ router.put(
     upload.single("file"),
     controller.updateHelperDocument
 );
+router.patch(
+    "/:id/verification",
+    requireModule("Helpers", "can_update"),
+    controller.verifyHelperDocument
+);
 router.delete(
     "/:id",
     requireModule("Helpers", "can_delete"),

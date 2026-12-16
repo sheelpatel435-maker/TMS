@@ -912,9 +912,8 @@ const emailInvoice = async (req, res) => {
         try {
             delivery = await sendInvoiceEmail({ invoice, recipients, pdf });
         } catch (error) {
-            const smtpDetails =
+            const emailDetails =
                 error.smtpDetails ||
-                error.response ||
                 error.message ||
                 error.code ||
                 "unknown";
@@ -924,20 +923,15 @@ const emailInvoice = async (req, res) => {
                 event_type: "EMAIL_FAILED",
                 recipients,
                 status: "FAILED",
-                details: `SMTP delivery failed: ${String(smtpDetails)
+                details: `ZeptoMail delivery failed: ${String(emailDetails)
                     .replace(/\s+/g, " ")
                     .trim()
                     .slice(0, 500)}`,
                 created_by: req.user?.id
             });
-            // EAUTH = Gmail rejected login (app password / account block)
-            const hint =
-                error.code === "EAUTH"
-                    ? " Gmail login rejected — use a valid App Password and allow the account."
-                    : "";
             throw new HttpError(
                 502,
-                `Invoice email delivery failed; check delivery logs.${hint}`
+                "Invoice email delivery failed; check delivery logs."
             );
         }
 
@@ -948,10 +942,13 @@ const emailInvoice = async (req, res) => {
                 event_type: "EMAIL_FAILED",
                 recipients,
                 status: "FAILED",
-                details: "SMTP is not configured",
+                details: "ZeptoMail is not configured",
                 created_by: req.user?.id
             });
-            throw new HttpError(503, "Invoice email is unavailable until SMTP is configured");
+            throw new HttpError(
+                503,
+                "Invoice email is unavailable until ZeptoMail is configured"
+            );
         }
 
         await invoiceDeliveryModel.createLog({
@@ -960,7 +957,7 @@ const emailInvoice = async (req, res) => {
             event_type: "EMAIL_SENT",
             recipients,
             status: "SUCCESS",
-            details: delivery.messageId || "Email accepted by SMTP server",
+            details: delivery.messageId || "Email accepted by ZeptoMail",
             created_by: req.user?.id
         });
         if (invoice.status === "APPROVED") {

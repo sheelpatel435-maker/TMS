@@ -1,84 +1,99 @@
-const nodemailer = require("nodemailer");
+const { SendMailClient } = require("zeptomail");
 
 const safeFilename = (value) =>
     String(value || "invoice").replace(/[^A-Za-z0-9._-]/g, "_");
 
-const smtpPassword = () =>
-    String(process.env.SMTP_PASSWORD || "")
-        .replace(/\s+/g, "")
-        .trim();
-
-const formatSmtpError = (error) => {
+const formatEmailError = (error) => {
     const parts = [
         error?.code,
-        error?.responseCode,
-        error?.response || error?.message
+        error?.error?.code,
+        error?.error?.message,
+        error?.message,
+        typeof error?.response === "string" ? error.response : null,
+        error?.response?.data ? JSON.stringify(error.response.data) : null
     ]
         .filter(Boolean)
         .map((part) => String(part).replace(/\s+/g, " ").trim());
-    return parts.join(" | ").slice(0, 500) || "unknown SMTP error";
+    return parts.join(" | ").slice(0, 500) || "unknown email error";
 };
 
-const getTransporter = () => {
-    const host = process.env.SMTP_HOST;
-    const port = Number(process.env.SMTP_PORT || 587);
-    const from = process.env.SMTP_FROM || process.env.SMTP_USER;
-    const user = process.env.SMTP_USER;
-    const pass = smtpPassword();
+/** @deprecated use formatEmailError */
+const formatSmtpError = formatEmailError;
 
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !from) {
+const getZeptoConfig = () => {
+    const url = String(process.env.ZEPTOMAIL_URL || "").trim();
+    const token = String(process.env.ZEPTOMAIL_TOKEN || "").trim();
+    const fromAddress = String(process.env.ZEPTOMAIL_FROM_ADDRESS || "").trim();
+    const fromName = String(
+        process.env.ZEPTOMAIL_FROM_NAME || "Gurwix"
+    ).trim();
+
+    if (!url || !token || !fromAddress) {
         return null;
     }
 
-    const auth = user && pass ? { user, pass } : undefined;
-    const secure =
-        String(process.env.SMTP_SECURE || "").toLowerCase() === "true" ||
-        port === 465;
-
-    return {
-        transporter: nodemailer.createTransport({
-            host,
-            port,
-            secure,
-            requireTLS: !secure && port === 587,
-            auth,
-            connectionTimeout: 15000,
-            greetingTimeout: 15000,
-            socketTimeout: 30000,
-            tls: {
-                minVersion: "TLSv1.2"
-            }
-        }),
-        from
-    };
+    return { url, token, fromAddress, fromName };
 };
 
 const sendInvoiceEmail = async ({ invoice, recipients, pdf }) => {
-    const configuration = getTransporter();
-    if (!configuration) {
+    const config = getZeptoConfig();
+    if (!config) {
         return { configured: false };
     }
 
+    const client = new SendMailClient({
+        url: config.url,
+        token: config.token
+    });
+
+    const to = (recipients || []).map((email) => ({
+        email_address: {
+            address: email,
+            name: email
+        }
+    }));
+
+    if (!to.length) {
+        const error = new Error("No recipients provided for invoice email");
+        error.smtpDetails = error.message;
+        throw error;
+    }
+
+    const pdfBuffer = Buffer.isBuffer(pdf) ? pdf : Buffer.from(pdf);
+    const invoiceNumber = invoice.invoice_number || invoice.id;
+
     try {
-        const info = await configuration.transporter.sendMail({
-            from: configuration.from,
-            to: recipients,
-            subject: `Invoice ${invoice.invoice_number}`,
-            text: `Please find attached invoice ${invoice.invoice_number}.`,
+        const resp = await client.sendMail({
+            from: {
+                address: config.fromAddress,
+                name: config.fromName
+            },
+            to,
+            subject: `Invoice ${invoiceNumber}`,
+            htmlbody: `<p>Please find attached invoice <strong>${safeFilename(
+                invoiceNumber
+            )}</strong>.</p>`,
+            textbody: `Please find attached invoice ${invoiceNumber}.`,
             attachments: [
                 {
-                    filename: `invoice-${safeFilename(invoice.invoice_number)}.pdf`,
-                    content: pdf,
-                    contentType: "application/pdf"
+                    name: `invoice-${safeFilename(invoiceNumber)}.pdf`,
+                    mime_type: "application/pdf",
+                    content: pdfBuffer.toString("base64")
                 }
             ]
         });
 
-        return { configured: true, messageId: info.messageId || null };
+        const messageId =
+            resp?.data?.request_id ||
+            resp?.request_id ||
+            resp?.message ||
+            null;
+
+        return { configured: true, messageId };
     } catch (error) {
-        error.smtpDetails = formatSmtpError(error);
+        error.smtpDetails = formatEmailError(error);
         throw error;
     }
 };
 
-module.exports = { sendInvoiceEmail, formatSmtpError };
+module.exports = { sendInvoiceEmail, formatEmailError, formatSmtpError };

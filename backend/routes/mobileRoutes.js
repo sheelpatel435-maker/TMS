@@ -11,6 +11,7 @@ router.use(requireMobileVehicleUser);
 
 // BRD §17 — Driver/Helper mobile
 router.get("/me", controller.getMyProfile);
+router.get("/documents/expiring", controller.getMyExpiringDocuments);
 router.get("/vehicle", controller.getMyVehicle);
 router.get("/vehicle/documents", controller.getMyVehicleDocuments);
 

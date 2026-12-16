@@ -74,7 +74,11 @@ const createDriverDocument = async (req, res) => {
             req.body.document_url = publicFileUrl(req.file.filename);
         }
 
-        const payload = withValidatedDates(req.body);
+        const payload = withValidatedDates({
+            ...req.body,
+            // Desk/admin uploads are treated as verified unless explicitly overridden
+            verification_status: req.body.verification_status || "VERIFIED"
+        });
         const id = await driverDocumentModel.createDriverDocument(
             companyId,
             driverId,
@@ -86,6 +90,49 @@ const createDriverDocument = async (req, res) => {
             success: true,
             message: "Driver document created successfully",
             id
+        });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+
+const verifyDriverDocument = async (req, res) => {
+    try {
+        const companyId = resolveCompanyId(req);
+        const existing = await driverDocumentModel.getDriverDocumentById(
+            req.params.id,
+            companyId
+        );
+        if (!existing) {
+            throw new HttpError(404, "Driver document not found");
+        }
+
+        const verificationStatus = String(req.body.verification_status || "")
+            .trim()
+            .toUpperCase();
+        if (!["PENDING", "VERIFIED", "REJECTED"].includes(verificationStatus)) {
+            throw new HttpError(
+                400,
+                "verification_status must be PENDING, VERIFIED, or REJECTED"
+            );
+        }
+
+        await driverDocumentModel.updateVerificationStatus(
+            req.params.id,
+            companyId,
+            verificationStatus
+        );
+        await writeAudit(
+            req,
+            `DRIVER_DOCUMENT_${verificationStatus}`,
+            "driver_document",
+            req.params.id
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: `Driver document ${verificationStatus.toLowerCase()}`,
+            verification_status: verificationStatus
         });
     } catch (error) {
         return sendError(res, error);
@@ -158,5 +205,6 @@ module.exports = {
     getDriverDocuments,
     createDriverDocument,
     updateDriverDocument,
+    verifyDriverDocument,
     deactivateDriverDocument
 };

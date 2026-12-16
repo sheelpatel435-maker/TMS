@@ -498,6 +498,18 @@ const ensureSchema = async () => {
         "ENUM('PENDING','VERIFIED','REJECTED') NOT NULL DEFAULT 'PENDING'"
     );
 
+    await addColumnIfMissing(
+        "driver_documents",
+        "verification_status",
+        "ENUM('PENDING','VERIFIED','REJECTED') NOT NULL DEFAULT 'PENDING'"
+    );
+
+    await addColumnIfMissing(
+        "helper_documents",
+        "verification_status",
+        "ENUM('PENDING','VERIFIED','REJECTED') NOT NULL DEFAULT 'PENDING'"
+    );
+
     await db.query(`
         CREATE TABLE IF NOT EXISTS vehicle_document_types (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
