@@ -7,10 +7,14 @@ const { resolveCompanyId } = require("../utils/companyScope");
 const { isSuperAdmin } = require("../utils/roles");
 
 const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
-const DOC_TABLES = [
-    "driver_documents",
-    "helper_documents",
-    "vehicle_documents"
+
+/** Tables that store uploaded file URLs (company-scoped). */
+const FILE_OWNERS = [
+    { table: "driver_documents", column: "document_url" },
+    { table: "helper_documents", column: "document_url" },
+    { table: "vehicle_documents", column: "document_url" },
+    { table: "trip_documents", column: "document_url" },
+    { table: "trip_expenses", column: "receipt_url" }
 ];
 
 const companyOwnsFile = async (companyId, filename) => {
@@ -20,14 +24,14 @@ const companyOwnsFile = async (companyId, filename) => {
         filename
     ];
 
-    for (const table of DOC_TABLES) {
+    for (const { table, column } of FILE_OWNERS) {
         const [rows] = await db.execute(
             `SELECT id FROM ${table}
              WHERE company_id = ?
                AND (
-                    document_url LIKE ?
-                    OR document_url LIKE ?
-                    OR document_url = ?
+                    ${column} LIKE ?
+                    OR ${column} LIKE ?
+                    OR ${column} = ?
                )
              LIMIT 1`,
             [companyId, ...patterns]
